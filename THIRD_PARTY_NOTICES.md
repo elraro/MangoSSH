@@ -2,8 +2,8 @@
 
 ## cbssh
 
-[cbssh 0.6.9](https://github.com/connectbot/cbssh/tree/v0.6.9), commit
-`16ee6084d4a6d86652b4d5abad11f8bd044c4b0b`, is vendored as source under
+[cbssh 0.6.16](https://github.com/connectbot/cbssh/tree/v0.6.16), commit
+`aeb886b11efdb5b93735ace93338e88152abc12d`, is vendored as source under
 `third_party/cbssh`. Its protocol codecs are generated from the pinned Kaitai
 definitions during the JDK 17 build. Source archive SHA-256, import mapping and
 local modifications are recorded in `third_party/cbssh/README.md` and

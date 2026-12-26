@@ -23,13 +23,12 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.readFully
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import java.net.Inet4Address
@@ -142,28 +141,17 @@ class KtorTcpTransport internal constructor(
             }
 
             val winner = connectHappyEyeballs(factory, addresses)
-            socket = winner.first
             remoteAddress = InetSocketAddress(winner.second, port)
 
             readChannel = socket!!.openReadChannel()
             writeChannel = socket!!.openWriteChannel(autoFlush = false)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            try { socket?.close() } catch (_: Exception) {}
-            socket = null
-            try { selectorManager?.close() } catch (_: Exception) {}
-            selectorManager = null
-            throw cancelled
-        } catch (e: TransportException) {
-            try { socket?.close() } catch (_: Exception) {}
-            socket = null
-            try { selectorManager?.close() } catch (_: Exception) {}
-            selectorManager = null
-            throw e
         } catch (e: Exception) {
-            try { socket?.close() } catch (_: Exception) {}
-            socket = null
-            try { selectorManager?.close() } catch (_: Exception) {}
-            selectorManager = null
+            try {
+                close()
+            } catch (cleanup: Exception) {
+                e.addSuppressed(cleanup)
+            }
+            if (e is CancellationException || e is TransportException) throw e
             throw TransportException("Failed to connect to $host:$port", e)
         }
     }
@@ -175,14 +163,13 @@ class KtorTcpTransport internal constructor(
     ): Pair<TransportSocket, InetAddress> = supervisorScope {
         val resultChannel = Channel<Pair<TransportSocket, InetAddress>>(
             capacity = 1,
-            onUndeliveredElement = { (undelivered, _) ->
+            onUndeliveredElement = { (socket, _) ->
                 try {
-                    undelivered.close()
+                    socket.close()
                 } catch (_: Exception) {}
             },
         )
         val failures = Collections.synchronizedList(mutableListOf<Throwable>())
-        val attempts = Collections.synchronizedList(mutableListOf<Job>())
 
         val launcherJob = launch {
             for ((index, address) in addresses.withIndex()) {
@@ -194,37 +181,29 @@ class KtorTcpTransport internal constructor(
                     if (!resultChannel.isEmpty) break
                 }
 
-                val job = launch {
+                launch {
                     try {
                         val s = factory.connect(address, port)
 
-                        if (resultChannel.trySend(s to address).isSuccess) {
-                            // Winner
-                        } else {
-                            // Lost the race
-                            s.close()
-                        }
+                        if (resultChannel.trySend(s to address).isFailure) s.close()
                     } catch (e: Throwable) {
                         failures.add(e)
                     }
                 }
-                attempts.add(job)
             }
         }
 
         // Watcher to close channel if all fail
         launch {
             launcherJob.join()
-            // Wait for all initiated attempts to finish
-            attempts.toList().joinAll()
             resultChannel.close()
         }
 
         try {
             val winner = resultChannel.receive()
-            resultChannel.close()
-            launcherJob.cancel()
-            attempts.forEach { it.cancel() }
+            // Own the winner before waiting for child attempts to stop. If connect
+            // is cancelled during that wait its cleanup can still close this socket.
+            socket = winner.first
             return@supervisorScope winner
         } catch (e: ClosedReceiveChannelException) {
             val failureMsg = if (failures.isNotEmpty()) {
@@ -234,20 +213,21 @@ class KtorTcpTransport internal constructor(
             }
             throw TransportException("Failed to connect to $host:$port. Tried ${addresses.size} addresses. Errors: $failureMsg")
         } finally {
-            resultChannel.close()
+            resultChannel.cancel()
             launcherJob.cancel()
-            attempts.forEach { it.cancel() }
         }
     }
 
-    override suspend fun read(count: Int): ByteArray {
+    override suspend fun read(count: Int): ByteArray = readInto(count)
+
+    internal suspend fun readInto(count: Int, destination: ByteArray? = null): ByteArray {
         val channel = readChannel ?: throw TransportException("Not connected")
 
         try {
-            val buffer = ByteArray(count)
+            val buffer = destination ?: ByteArray(count)
             channel.readFully(buffer, 0, count)
             return buffer
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             throw TransportException("Failed to read $count bytes", e)
@@ -260,7 +240,7 @@ class KtorTcpTransport internal constructor(
         try {
             channel.writeFully(data, 0, data.size)
             channel.flush()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             throw TransportException("Failed to write ${data.size} bytes", e)
@@ -268,17 +248,29 @@ class KtorTcpTransport internal constructor(
     }
 
     override suspend fun close() {
+        val output = writeChannel
+        val input = readChannel
+        val connected = socket
+        val selector = selectorManager
+        writeChannel = null
+        readChannel = null
+        socket = null
+        remoteAddress = null
+        selectorManager = null
+
+        // A broken pipe can fail the final flush. Still release every owned resource.
         try {
-            try { writeChannel?.flushAndClose() } catch (_: Exception) {}
-            try { readChannel?.cancel() } catch (_: Exception) {}
-            try { socket?.close() } catch (_: Exception) {}
-            try { selectorManager?.close() } catch (_: Exception) {}
+            output?.flushAndClose()
         } finally {
-            writeChannel = null
-            readChannel = null
-            socket = null
-            remoteAddress = null
-            selectorManager = null
+            try {
+                input?.cancel()
+            } finally {
+                try {
+                    connected?.close()
+                } finally {
+                    selector?.close()
+                }
+            }
         }
     }
 }

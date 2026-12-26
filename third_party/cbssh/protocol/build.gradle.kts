@@ -28,7 +28,7 @@ abstract class KaitaiTask : JavaExec() {
 }
 
 val kaitai = tasks.register<KaitaiTask>("kaitai") {
-    definitions.from(fileTree("src/main/resources/kaitai") { include("*.ksy") })
+    definitions.from(fileTree("src/main/kaitai") { include("*.ksy") })
     destination.set(layout.buildDirectory.dir("generated/kaitai"))
     classpath = kaitaiCompiler
     mainClass.set("io.kaitai.struct.JavaMain")

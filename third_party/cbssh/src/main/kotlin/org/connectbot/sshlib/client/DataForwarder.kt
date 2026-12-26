@@ -64,6 +64,9 @@ internal class DataForwarder(
     private val finished = AtomicBoolean()
     private val sshCloseStarted = AtomicBoolean()
 
+    /** False once the TCP resources are released. */
+    val isActive: Boolean get() = !finished.get()
+
     fun start() {
         if (finished.get()) return
         val worker = scope.launch(start = CoroutineStart.UNDISPATCHED) {

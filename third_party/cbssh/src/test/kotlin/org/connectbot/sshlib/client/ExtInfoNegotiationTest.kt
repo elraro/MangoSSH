@@ -383,8 +383,6 @@ class ExtInfoNegotiationTest {
         }
     }
 
-    // --- processServerExtInfo: ignored when server did not advertise ext-info-s ---
-
     @Test
     // MangoSSH: our ext-info-c offer authorizes server EXT_INFO (RFC 8308 section 2.1);
     // ext-info-s only advertises what the server accepts from us.
@@ -392,7 +390,7 @@ class ExtInfoNegotiationTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val (clientTransport, serverTransport) = PipedTransport.create()
         val server = FakeSshServer(serverTransport, backgroundScope, dispatcher)
-        server.advertiseExtInfo = false
+        server.initialExtensions = mapOf("server-sig-algs" to "rsa-sha2-256".toByteArray(Charsets.US_ASCII))
         server.start()
 
         val connection = SshConnection(
@@ -401,12 +399,11 @@ class ExtInfoNegotiationTest {
             coroutineDispatcher = dispatcher,
         )
 
-        var authJob: kotlinx.coroutines.Job? = null
         try {
             val result = connectInBackground(connection, backgroundScope, dispatcher)
             assertIs<ConnectResult.Success>(result)
 
-            authJob = backgroundScope.launch(dispatcher) {
+            backgroundScope.launch(dispatcher) {
                 connection.authenticatePassword("user", "pass")
             }
             withTimeout(1000) { server.awaitUserauthRequest() }
@@ -416,7 +413,6 @@ class ExtInfoNegotiationTest {
             runCurrent()
             assertEquals(setOf("ssh-ed25519"), serverSigAlgs(connection))
         } finally {
-            authJob?.cancel()
             connection.close()
         }
     }

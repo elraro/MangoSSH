@@ -25,11 +25,13 @@ import io.ktor.network.sockets.openReadChannel
 import io.ktor.network.sockets.openWriteChannel
 import io.ktor.network.sockets.toJavaAddress
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import org.connectbot.sshlib.PortForwarder
 import org.slf4j.LoggerFactory
 import java.net.InetSocketAddress
@@ -92,9 +94,19 @@ internal class LocalPortForwarder(
     private fun startAcceptLoop() {
         acceptJob = scope.launch {
             try {
+                // Bounds half-open tunnels only; an established relay holds no permit.
+                val pending = Semaphore(MAX_PENDING_CONNECTIONS)
                 while (isActive) {
+                    pending.acquire()
                     val socket = serverSocket.accept()
-                    launch { handleConnection(socket) }
+                    // Undispatched, so the socket is owned even if stop() races this launch.
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            handleConnection(socket)
+                        } finally {
+                            pending.release()
+                        }
+                    }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Normal shutdown

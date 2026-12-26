@@ -1,13 +1,13 @@
 # ConnectBot SSH library for MangoSSH
 
-Upstream: https://github.com/connectbot/cbssh/tree/v0.6.9
+Upstream: https://github.com/connectbot/cbssh/tree/v0.6.16
 
-Version: 0.6.9
+Version: 0.6.16
 
-Commit: `16ee6084d4a6d86652b4d5abad11f8bd044c4b0b`
+Commit: `aeb886b11efdb5b93735ace93338e88152abc12d`
 
 GitHub source ZIP SHA-256:
-`8246c37d499ecdd767eb3d1542838f375736d295529e4f660a13ad30c729913a`
+`8c3b6c7666e912be6b6f93885b57e5d5a8ba4eacce293d9db27e8e5ca65daa3d`
 
 The `sshlib/src/main` and `protocol/src/main` source trees are imported here
 as `src/main` and `protocol/src/main`. The Apache 2.0 license is retained.
@@ -30,7 +30,7 @@ Conscrypt are test-only dependencies.
 
 ## Local patch inventory
 
-Each item is relative to v0.6.9.
+Each item is relative to v0.6.16.
 
 - Build: JDK 17 Kotlin/JVM modules and pinned Kaitai 0.11 protocol generation.
   `keccak-jvm` is held at 2.5.1 because Kyber's transitive 2.3.0 is Java 21
@@ -55,9 +55,10 @@ Each item is relative to v0.6.9.
 - `SshKeys`: expose encryption inspection and Android-compatible Ed25519 key
   generation without registering a global provider.
 - `Base64Compat`: use `java.util.Base64` consistently; MangoSSH requires API 26.
-- `SshSession` / `SessionChannel` / channel-request codec: expose the standard
-  `auth-agent-req@openssh.com` request so the application can request forwarding
-  after installing its identity allowlist, consent and session-binding policy.
+- `SshSession` / `SessionChannel` / `SshConnection`: `auth-agent-req@openssh.com`
+  is a public request that waits for the server's reply. The application sends it
+  after installing its identity allowlist, consent and session-binding policy, so
+  upstream's implicit request on every new session is disabled.
 - Forwarders: `ForwardConnections` reports live and opening connections as
   `PortForwardStatus`/`PortForwardActivity`, releases listener selectors and
   owned sockets on cancellation, and aborts local forwarding resources even when
@@ -65,6 +66,11 @@ Each item is relative to v0.6.9.
   protocol-executor ordering for confirmations and failure replies.
   SOCKS5 CONNECT replies wait for remote channel acceptance; refused destinations
   receive a failure reply, and failed replies release the already-open SSH channel.
+  Local and SOCKS listeners admit 64 clients that are still negotiating, SOCKS
+  handshakes time out, and a failed remote cancellation reports the lost transport
+  instead of escaping from `stop()`. These replace upstream's `ForwardingListener`,
+  which is not vendored; `StreamForwarder` runs our `DataForwarder` on the
+  connection scope.
 - Cipher registry and PEM writer: remove 3DES transport and DES/3DES private-key
   encryption implementations; no `SshCryptoPolicy` preset or override can
   enable them.
@@ -92,10 +98,9 @@ Each item is relative to v0.6.9.
   per-direction AEAD/non-AEAD encryption and MAC key lengths, applies handshake
   timeout to banner exchange and request timeout to SFTP `INIT`/`VERSION`, and
   propagates `CancellationException` across auth and `NonCancellable` cleanup.
-- `KtorTcpTransport` & forwarders (`DataForwarder`, `ForwardingChannel`,
+- Forwarders (`DataForwarder`, `ForwardingChannel`,
   `LocalPortForwarder`, `DynamicPortForwarder`, `RemotePortForwarder`,
-  `SshClient`): closes sockets/selectors across Happy Eyeballs races and `close()`
-  errors, preserves TCP half-close until both directions drain, skips zero-byte
+  `SshClient`): preserves TCP half-close until both directions drain, skips zero-byte
   window release in `ForwardingChannel`, and cancels `forwardingScope` children
   on `SshClient.disconnect()`. Forwarded data drains after a peer channel close.
 
@@ -113,8 +118,10 @@ conformance, rekeying, keepalive, back-pressure, channel draining, MFA and
 connection close. Tests that need mockk, Testcontainers or key fixtures are
 not vendored; the imported key-based tests generate their keys. The 3DES ETM
 case is removed and the EXT_INFO case asserts the accepted-extension policy.
-The v0.6.9 import adds coverage for channel request replies and checks
-SNTRUP761 interoperability with Bouncy Castle 1.87.
+The v0.6.9 import added coverage for channel request replies and checks
+SNTRUP761 interoperability with Bouncy Castle 1.87. The v0.6.16 import merges
+upstream's test changes and its SOCKS half-close test, and adds one for stalled
+SOCKS clients.
 Local tests cover authentication policy, forward connection accounting,
 malformed or duplicate SFTP extensions, send-inclusive deadlines, disabled
 ciphers for every policy preset, Android key encodings, and closing a transport

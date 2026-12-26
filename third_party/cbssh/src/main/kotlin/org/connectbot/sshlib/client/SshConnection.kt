@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.connectbot.sshlib.AgentProvider
 import org.connectbot.sshlib.AlgorithmCategory
@@ -172,6 +173,7 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import org.connectbot.sshlib.AuthResult as PublicAuthResult
@@ -355,9 +357,9 @@ class SshConnection(
         override suspend fun sendKexInit() = this@SshConnection.sendKexInit()
         override fun receiveKexInit(msg: SshMsgKexinit, initialExchange: Boolean) = this@SshConnection.receiveKexInit(msg, initialExchange)
         override suspend fun sendKexExchangeInit() = this@SshConnection.sendKexExchangeInit()
-        override suspend fun receiveKexDhReply(msg: SshMsgKexdhReply) = this@SshConnection.receiveKexDhReply(msg)
-        override suspend fun receiveKexEcdhReply(msg: SshMsgKexEcdhReply) = this@SshConnection.receiveKexEcdhReply(msg)
-        override suspend fun receiveKexDhGexReply(msg: SshMsgKexDhGexReply) = this@SshConnection.receiveKexDhGexReply(msg)
+        override fun receiveKexDhReply(msg: SshMsgKexdhReply) = this@SshConnection.receiveKexDhReply(msg)
+        override fun receiveKexEcdhReply(msg: SshMsgKexEcdhReply) = this@SshConnection.receiveKexEcdhReply(msg)
+        override fun receiveKexDhGexReply(msg: SshMsgKexDhGexReply) = this@SshConnection.receiveKexDhGexReply(msg)
         override fun isRekeying(): Boolean = this@SshConnection.isRekeying
         override fun isAuthenticationRequestPending(): Boolean = this@SshConnection.authRequestPending
         override fun authenticationRequestStarted() {
@@ -431,11 +433,10 @@ class SshConnection(
     private var serverExtInfoReceivedCount: Int = 0
     private var clientExtInfoSent: Boolean = false
 
-    private var nextLocalChannelNumber = 0
-    private val channelNumberLock = Mutex()
+    private val nextLocalChannelNumber = AtomicInteger()
     private val channelRegistry = SshChannelRegistry()
 
-    private var agentProvider: AgentProvider? = null
+    @Volatile private var agentProvider: AgentProvider? = null
     private var serverHostKeyBlob: ByteArray? = null
 
     @Volatile private var serverAdvertisesHostBound: Boolean = false
@@ -508,7 +509,7 @@ class SshConnection(
     }
 
     // Pending async operations - completed by callbacks
-    private val pendingAuth = PendingValue<Boolean>()
+    private val pendingAuth = PendingValue<PublicAuthResult>()
     private val pendingChannelRequests = HashMap<Int, CompletableDeferred<Boolean>>()
     private val pendingGlobalRequests = ArrayDeque<CompletableDeferred<ByteArray?>>()
     private val hostKeyUpdates = HostKeyUpdateStateMachine()
@@ -569,22 +570,22 @@ class SshConnection(
         outboundPacketController.writePacket(messageType, payload)
     }
 
-    /** Background channel delivery has no caller to receive failed window-update writes. */
+    /** The writer and a background worker may observe the same failed write. */
     internal suspend fun transportFailed(failure: Throwable) {
         if (transportClosing || !connectionScope.isActive) return
         protocolScope.launch {
-            _disconnectedFlow.tryEmit(failure)
-            closeTransport()
+            closeTransport(failure)
             packetLoopJob?.cancel()
         }
     }
 
     /** Prevent new writes before closing the underlying transport exactly once. */
-    private suspend fun closeTransport() {
+    private suspend fun closeTransport(failure: Throwable? = null) {
         withContext(NonCancellable) {
             closeMutex.withLock {
                 if (transportClosing) return@withLock
                 transportClosing = true
+                if (failure != null) _disconnectedFlow.tryEmit(failure)
                 keepAliveJob?.cancel()
                 try {
                     transport.close()
@@ -609,7 +610,7 @@ class SshConnection(
             setData(createByteString(byteArrayOf()))
             _check()
         }
-        writePacket(SshEnums.MessageType.SSH_MSG_IGNORE.id().toInt(), msg.toByteArray())
+        writePacket(SshEnums.MessageType.SSH_MSG_IGNORE.id().toInt(), msg.toByteArray(4))
     }
 
     /** Each connection owns its heartbeat, which is retired with its transport. */
@@ -717,7 +718,7 @@ class SshConnection(
                 _check()
             }
 
-            val deferred = CompletableDeferred<Boolean>()
+            val deferred = CompletableDeferred<PublicAuthResult>()
             protocolExecutor.run(ready = ::localCommandsReady) {
                 check(stateMachine.beginAuthentication())
                 pendingAuth.setDirect(deferred)
@@ -728,12 +729,7 @@ class SshConnection(
             }
 
             try {
-                val success = deferred.await()
-                return if (success) {
-                    PublicAuthResult.Success
-                } else {
-                    PublicAuthResult.Failure(allowedAuthentications ?: emptySet())
-                }
+                return deferred.await()
             } finally {
                 pendingAuth.clearIfSame(deferred)
             }
@@ -770,75 +766,76 @@ class SshConnection(
                 _check()
             }
 
-            val deferred = CompletableDeferred<Boolean>()
-            val channel = Channel<SshMsgUserauthInfoRequest>(Channel.UNLIMITED)
-            protocolExecutor.run(ready = ::localCommandsReady) {
-                check(stateMachine.beginAuthentication())
-                pendingAuth.setDirect(deferred)
-                infoRequestChannel = channel
-                writePacket(
-                    SshEnums.MessageType.SSH_MSG_USERAUTH_REQUEST.id().toInt(),
-                    req.toByteArray(),
-                )
-            }
-
-            val consumerJob = connectionScope.launch {
-                for (infoRequest in channel) {
-                    val name = String(infoRequest.name().data(), Charsets.UTF_8)
-                    val instruction = String(infoRequest.instruction().data(), Charsets.UTF_8)
-                    val prompts = infoRequest.prompts().map { prompt ->
-                        KeyboardInteractiveCallback.Prompt(
-                            text = String(prompt.prompt().data(), Charsets.UTF_8),
-                            echo = prompt.echo() != 0,
-                        )
-                    }
-
-                    callback.onInfoRequest(name, instruction, prompts) { responses ->
-                        val responseMsg = SshMsgUserauthInfoResponse().apply {
-                            setNumResponses(responses.size.toLong())
-                            setResponses(
-                                responses.map { response ->
-                                    val bytes = response.toByteArray(Charsets.UTF_8)
-                                    createByteString(bytes)
-                                },
-                            )
-                            _check()
-                        }
-
-                        writePacket(
-                            SshEnums.MessageType.SSH_MSG_USERAUTH_METHOD_SPECIFIC_61.id().toInt(),
-                            responseMsg.toByteArray(),
-                        )
-                    }
-                }
-            }
-
+            val deferred = CompletableDeferred<PublicAuthResult>()
+            // The server must wait for a response before sending another challenge.
+            val channel = Channel<SshMsgUserauthInfoRequest>(1)
+            var consumerJob: Job? = null
             try {
-                val success = deferred.await()
-                return if (success) {
-                    PublicAuthResult.Success
-                } else {
-                    PublicAuthResult.Failure(allowedAuthentications ?: emptySet())
+                protocolExecutor.run(ready = ::localCommandsReady) {
+                    check(stateMachine.beginAuthentication())
+                    pendingAuth.setDirect(deferred)
+                    infoRequestChannel = channel
+                    writePacket(
+                        SshEnums.MessageType.SSH_MSG_USERAUTH_REQUEST.id().toInt(),
+                        req.toByteArray(),
+                    )
                 }
-            } finally {
-                channel.close()
-                consumerJob.cancel()
-                pendingAuth.clearIfSame(deferred)
-                withContext(NonCancellable) {
-                    if (!protocolExecutor.isClosed) {
-                        protocolExecutor.run {
-                            if (infoRequestChannel === channel) {
-                                infoRequestChannel = null
-                            }
+
+                consumerJob = connectionScope.launch {
+                    try {
+                        consumeInfoRequests(channel, callback)
+                    } catch (failure: Exception) {
+                        // A failed challenge leaves the peer waiting for a reply. Fail the
+                        // caller before teardown can replace the cause with a disconnect.
+                        if (isActive && deferred.completeExceptionally(failure)) {
+                            transportFailed(failure)
                         }
                     }
                 }
+                return deferred.await()
+            } finally {
+                withContext(NonCancellable) { consumerJob?.cancelAndJoin() }
+                channel.cancel()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logger.error("Keyboard-interactive authentication error", e)
             return PublicAuthResult.Error(e.message ?: "Keyboard-interactive error", e)
+        }
+    }
+
+    private suspend fun consumeInfoRequests(
+        channel: Channel<SshMsgUserauthInfoRequest>,
+        callback: KeyboardInteractiveCallback,
+    ) {
+        for (infoRequest in channel) {
+            val name = String(infoRequest.name().data(), Charsets.UTF_8)
+            val instruction = String(infoRequest.instruction().data(), Charsets.UTF_8)
+            val prompts = infoRequest.prompts().map { prompt ->
+                KeyboardInteractiveCallback.Prompt(
+                    text = String(prompt.prompt().data(), Charsets.UTF_8),
+                    echo = prompt.echo() != 0,
+                )
+            }
+
+            callback.onInfoRequest(name, instruction, prompts) { responses ->
+                val responseMsg = SshMsgUserauthInfoResponse().apply {
+                    setNumResponses(responses.size.toLong())
+                    setResponses(
+                        responses.map { response ->
+                            val bytes = response.toByteArray(Charsets.UTF_8)
+                            createByteString(bytes)
+                        },
+                    )
+                    _check()
+                }
+
+                writePacket(
+                    SshEnums.MessageType.SSH_MSG_USERAUTH_METHOD_SPECIFIC_61.id().toInt(),
+                    responseMsg.toByteArray(),
+                )
+            }
         }
     }
 
@@ -915,7 +912,7 @@ class SshConnection(
                 _check()
             }
 
-            val deferred = CompletableDeferred<Boolean>()
+            val deferred = CompletableDeferred<PublicAuthResult>()
             protocolExecutor.run(ready = ::localCommandsReady) {
                 check(stateMachine.beginAuthentication())
                 pendingAuth.setDirect(deferred)
@@ -926,12 +923,7 @@ class SshConnection(
             }
 
             try {
-                val success = deferred.await()
-                return if (success) {
-                    PublicAuthResult.Success
-                } else {
-                    PublicAuthResult.Failure(allowedAuthentications ?: emptySet())
-                }
+                return deferred.await()
             } finally {
                 pendingAuth.clearIfSame(deferred)
             }
@@ -1044,7 +1036,7 @@ class SshConnection(
         }
 
         var keys: List<AuthPublicKey>? = null
-        val attemptedMethods = mutableSetOf<AuthMethod>()
+        val excludedMethods = mutableSetOf<AuthMethod>()
         while (true) {
             val allowedMethods = allowedAuthentications.orEmpty()
             handler.onAuthMethodsAvailable(allowedMethods)
@@ -1077,13 +1069,17 @@ class SshConnection(
                 // keyboard-interactive would only ask for the same secret again.
                 val method = selectPasswordMethods(usableMethods, preferPassword)
                     .firstOrNull {
-                        it !in attemptedMethods &&
-                            !(preferPassword && it == AuthMethod.KeyboardInteractive && AuthMethod.Password in attemptedMethods)
+                        it !in excludedMethods &&
+                            !(preferPassword && it == AuthMethod.KeyboardInteractive && AuthMethod.Password in excludedMethods)
                     }
                     ?: return PublicAuthResult.Failure(allowedMethods)
-                attemptedMethods.add(method)
+                excludedMethods.add(method)
                 when (method) {
-                    is AuthMethod.KeyboardInteractive -> doKeyboardInteractive(username, handler, channel)
+                    is AuthMethod.KeyboardInteractive -> doKeyboardInteractive(username, handler, channel) {
+                        // A server without an interactive backend can reject the method before
+                        // any challenge. Once challenged, avoid prompting twice for this factor.
+                        excludedMethods.add(AuthMethod.Password)
+                    } ?: return PublicAuthResult.Failure(allowedMethods)
 
                     is AuthMethod.Password -> {
                         val password = handler.onPasswordNeeded() ?: continue
@@ -1093,6 +1089,8 @@ class SshConnection(
                     else -> continue
                 }
             }
+            // The authentication helpers can return either result after a server reply.
+            @Suppress("kotlin:S6531")
             when (result) {
                 is InternalAuthResult.Success -> return PublicAuthResult.Success
 
@@ -1103,7 +1101,7 @@ class SshConnection(
                         // but a successful key must never be used twice.
                         candidate?.let { completedPublicKeys.add(it) }
                         triedPublicKeys.clear()
-                        attemptedMethods.clear()
+                        excludedMethods.clear()
                     }
                 }
 
@@ -1199,6 +1197,7 @@ class SshConnection(
         username: String,
         handler: AuthHandler,
         channel: Channel<InternalAuthResult>,
+        onChallenge: () -> Unit,
     ): InternalAuthResult? {
         sendAuthRequest(username, AuthMethod.KEYBOARD_INTERACTIVE) {
             val kbdInteractive = UserauthRequestKeyboardInteractive().apply {
@@ -1222,6 +1221,7 @@ class SshConnection(
                 }
 
                 is InternalAuthResult.InfoRequest -> {
+                    onChallenge()
                     val responses = handler.onKeyboardInteractivePrompt(
                         result.name,
                         result.instruction,
@@ -1517,7 +1517,12 @@ class SshConnection(
         rekeyTimerJob?.cancel()
     }
 
+    @Volatile
+    internal var lastRekeyAtEpochMillis: Long? = null
+        private set
+
     private fun rekeyComplete() {
+        lastRekeyAtEpochMillis = System.currentTimeMillis()
         logger.info("Re-key complete")
         packetIO.resetByteCounters()
         isRekeying = false
@@ -1530,7 +1535,13 @@ class SshConnection(
             delay(rekeyIntervalMs)
             if (!isRekeying && stateMachine.isPostAuthenticated()) {
                 connectionScope.launch {
-                    dispatchCommand("TimerRekey") { requestRekey() }
+                    try {
+                        dispatchCommand("TimerRekey") { requestRekey() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        transportFailed(failure)
+                    }
                 }
             }
         }
@@ -1567,7 +1578,7 @@ class SshConnection(
         )
     }
 
-    private suspend fun receiveKexDhReply(msg: SshMsgKexdhReply) {
+    private fun receiveKexDhReply(msg: SshMsgKexdhReply) {
         logger.info("Received DH_REPLY from server")
         completeKex(
             serverHostKey = msg.serverKey().data(),
@@ -1576,7 +1587,7 @@ class SshConnection(
         )
     }
 
-    private suspend fun receiveKexEcdhReply(msg: SshMsgKexEcdhReply) {
+    private fun receiveKexEcdhReply(msg: SshMsgKexEcdhReply) {
         logger.info("Received ECDH_REPLY from server")
         try {
             completeKex(
@@ -1590,7 +1601,7 @@ class SshConnection(
         }
     }
 
-    private suspend fun completeKex(serverHostKey: ByteArray, serverPublicKey: ByteArray, signature: ByteArray) {
+    private fun completeKex(serverHostKey: ByteArray, serverPublicKey: ByteArray, signature: ByteArray) {
         val kexAlg = kex ?: throw SshException(ERROR_NO_KEX_ALGORITHM_INITIALIZED)
         val sv = serverVersion ?: throw SshException("Server version not received")
         val cki = clientKexInit ?: throw SshException("Client KEX_INIT not sent")
@@ -1668,7 +1679,7 @@ class SshConnection(
         }
     }
 
-    private suspend fun receiveKexDhGexReply(msg: SshMsgKexDhGexReply) {
+    private fun receiveKexDhGexReply(msg: SshMsgKexDhGexReply) {
         logger.info("Received DH_GEX_REPLY from server")
         completeKex(
             serverHostKey = msg.serverPublicHostKey().data(),
@@ -1966,13 +1977,13 @@ class SshConnection(
         authRequestPending = false
         packetIO.activateCompression()
         startKeepAlive()
-        pendingAuth.complete(true)
+        infoRequestChannel = null
     }
 
     private fun authenticationFailure() {
         logger.warn("Authentication failed")
         authRequestPending = false
-        pendingAuth.complete(false)
+        infoRequestChannel = null
     }
 
     private fun receiveUserauthInfoRequest(msg: SshMsgUserauthInfoRequest) {
@@ -1980,7 +1991,7 @@ class SshConnection(
         if (channel != null) {
             val sent = channel.trySend(msg)
             if (sent.isFailure) {
-                logger.warn("Failed to deliver info request to consumer")
+                throw TransportException("Cannot deliver keyboard-interactive challenge")
             }
         } else {
             logger.warn("Received info request but no consumer is registered")
@@ -2018,9 +2029,8 @@ class SshConnection(
     /**
      * Enable SSH agent forwarding with the provided agent.
      *
-     * Must be called before the remote server opens agent channels.
-     * When agent forwarding is enabled, remote servers can request
-     * signatures from your agent provider.
+     * Call before opening session channels so they request forwarding.
+     * The provider also handles incoming agent channels on this connection.
      *
      * @param provider Agent implementation that handles signing requests
      */
@@ -2050,7 +2060,8 @@ class SshConnection(
 
             when (channelType) {
                 "auth-agent@openssh.com" -> {
-                    if (agentProvider == null) {
+                    val provider = agentProvider
+                    if (provider == null) {
                         rejectChannelOpen(senderChannel, channelType)
                         return
                     }
@@ -2070,7 +2081,7 @@ class SshConnection(
                         sessionId = verifiedSessionId.copyOf(),
                         serverHostKey = verifiedServerHostKey.copyOf(),
                     )
-                    val handler = AgentProtocolHandler(agentProvider!!, sessionInfo)
+                    val handler = AgentProtocolHandler(provider, sessionInfo)
                     val agentChannel = AgentChannel(
                         handler,
                         this,
@@ -2143,8 +2154,10 @@ class SshConnection(
                     handler.handler(connectedAddr, connectedPort, originAddr, originPort, senderChannel, initialWindow, maxPacketSize)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    protocolExecutor.run { rejectChannelOpen(senderChannel, CHANNEL_FORWARDED_TCPIP) }
+                } catch (failure: Exception) {
+                    // The handler owns the open reply. A failed confirmation or rejection
+                    // must not trigger a second reply from this background coroutine.
+                    transportFailed(failure)
                 }
             }
         } catch (e: Exception) {
@@ -2329,13 +2342,13 @@ class SshConnection(
                 setRecipientChannel(recipientChannel.toLong())
                 _check()
             }
-            writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_SUCCESS.id().toInt(), reply.toByteArray())
+            writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_SUCCESS.id().toInt(), reply.toByteArray(4))
         } else {
             val reply = SshMsgChannelFailure().apply {
                 setRecipientChannel(recipientChannel.toLong())
                 _check()
             }
-            writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE.id().toInt(), reply.toByteArray())
+            writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE.id().toInt(), reply.toByteArray(4))
         }
     }
 
@@ -2434,11 +2447,7 @@ class SshConnection(
 
     // Port forwarding support
 
-    internal suspend fun allocateChannelNumber(): Int {
-        channelNumberLock.withLock {
-            return nextLocalChannelNumber++
-        }
-    }
+    internal fun allocateChannelNumber(): Int = nextLocalChannelNumber.getAndIncrement()
 
     internal suspend fun openDirectTcpipChannel(
         host: String,
@@ -2474,22 +2483,27 @@ class SshConnection(
 
         var admitted = false
         return try {
-            protocolExecutor.run(ready = ::localCommandsReady) {
-                channelRegistry.registerPendingForwarding(
-                    localChannelNumber,
-                    deferred,
-                    maxPacketSize,
-                    initialWindowSize,
-                    lifecycle,
-                )
-                check(
-                    stateMachine.openChannel("direct-tcpip", localChannelNumber, initialWindowSize, maxPacketSize) {
-                        writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_OPEN.id().toInt(), msg.toByteArray())
-                    },
-                )
-                admitted = true
+            withTimeout(Timeouts.FORWARD_SETUP_TIMEOUT_MS) {
+                protocolExecutor.run(ready = ::localCommandsReady) {
+                    if (stateMachine.isDisconnected() || !connectionScope.isActive) {
+                        throw TransportException("Connection closed")
+                    }
+                    channelRegistry.registerPendingForwarding(
+                        localChannelNumber,
+                        deferred,
+                        maxPacketSize,
+                        initialWindowSize,
+                        lifecycle,
+                    )
+                    check(
+                        stateMachine.openChannel("direct-tcpip", localChannelNumber, initialWindowSize, maxPacketSize) {
+                            writePacket(SshEnums.MessageType.SSH_MSG_CHANNEL_OPEN.id().toInt(), msg.toByteArray())
+                        },
+                    )
+                    admitted = true
+                }
+                deferred.await()
             }
-            deferred.await()
         } catch (failure: Throwable) {
             if (!protocolExecutor.isClosed) {
                 withContext(NonCancellable) {
@@ -2578,12 +2592,18 @@ class SshConnection(
         remoteForwarders.put(key, RemoteForwarderRegistration(scope, handler))?.scope?.cancel()
     }
 
-    internal fun unregisterRemoteForwarder(key: String) {
-        remoteForwarders.remove(key)?.scope?.cancel()
+    internal suspend fun unregisterRemoteForwarder(key: String) {
+        remoteForwarders.remove(key)?.scope?.coroutineContext?.get(Job)?.cancelAndJoin()
     }
 
     internal fun registerForwardingChannel(channel: ForwardingChannel) {
-        channelRegistry.register(channel)
+        try {
+            channelRegistry.register(channel)
+        } catch (failure: Exception) {
+            // Delivery starts at construction, before the registry can own cleanup.
+            channel.delivery.abort()
+            throw failure
+        }
     }
 
     internal fun unregisterForwardingChannel(channel: ForwardingChannel) {
@@ -2890,7 +2910,7 @@ class SshConnection(
                     }
 
                     SshEnums.MessageType.SSH_MSG_SERVICE_ACCEPT -> {
-                        val msg = parseBody(packet, ::SshMsgServiceAccept)
+                        val msg = packet.body() as SshMsgServiceAccept
                         requireAccepted(stateMachine.receiveServiceAccept(msg.serviceName().value()), msgType)
                     }
 
@@ -2903,7 +2923,7 @@ class SshConnection(
                     }
 
                     SshEnums.MessageType.SSH_MSG_UNIMPLEMENTED -> {
-                        logger.debug("Peer reported packet ${parseBody(packet, ::SshMsgUnimplemented).packetSequence()} as unimplemented")
+                        logger.debug("Peer reported packet {} as unimplemented", (packet.body() as SshMsgUnimplemented).packetSequence())
                     }
 
                     SshEnums.MessageType.SSH_MSG_GLOBAL_REQUEST -> {
@@ -2934,8 +2954,9 @@ class SshConnection(
                     -> processChannelPacket(checkNotNull(msgType), packet)
 
                     SshEnums.MessageType.SSH_MSG_USERAUTH_SUCCESS -> {
-                        requireAccepted(stateMachine.authenticationSuccess(), msgType)
                         val ch = authResultChannel
+                        requireAccepted(stateMachine.authenticationSuccess(), msgType)
+                        pendingAuth.complete(PublicAuthResult.Success)
                         if (ch != null) {
                             ch.trySend(InternalAuthResult.Success)
                         }
@@ -2944,9 +2965,10 @@ class SshConnection(
                     SshEnums.MessageType.SSH_MSG_USERAUTH_FAILURE -> {
                         val ch = authResultChannel
                         val msg = parseBody(packet, ::SshMsgUserauthFailure)
+                        val methods = msg.validAuthentications().entries().data().toSet()
                         requireAccepted(stateMachine.authenticationFailure(), msgType)
+                        pendingAuth.complete(PublicAuthResult.Failure(methods))
                         if (ch != null) {
-                            val methods = msg.validAuthentications().entries().data().toSet()
                             val partial = msg.partialSuccess() != 0
                             ch.trySend(InternalAuthResult.Failure(methods, partial))
                         }
@@ -3001,14 +3023,14 @@ class SshConnection(
                     }
 
                     SshEnums.MessageType.SSH_MSG_DISCONNECT -> {
-                        val msg = parseBody(packet, ::SshMsgDisconnect)
+                        val msg = packet.body() as SshMsgDisconnect
                         logger.info("Received SSH_MSG_DISCONNECT from server: reason=${msg.reasonCode()}, description=${msg.description().value()}")
                         requireAccepted(stateMachine.disconnect(), msgType)
                     }
 
                     SshEnums.MessageType.SSH_MSG_EXT_INFO -> {
                         requireAccepted(stateMachine.authorizeExtInfo(), msgType)
-                        processServerExtInfo(parseBody(packet, ::SshMsgExtInfo))
+                        processServerExtInfo(packet.body() as SshMsgExtInfo)
                     }
 
                     SshEnums.MessageType.SSH_MSG_PING -> {
@@ -3018,7 +3040,7 @@ class SshConnection(
                             val pong = SshMsgPong()
                             pong.setData(createByteString(msg.data().data()))
                             pong._check()
-                            writePacket(SshEnums.MessageType.SSH_MSG_PONG.id().toInt(), pong.toByteArray())
+                            writePacket(SshEnums.MessageType.SSH_MSG_PONG.id().toInt(), pong.toByteArray(4L + pong.data().lenData()))
                         }
                         pongSend()
                     }
@@ -3171,7 +3193,7 @@ class SshConnection(
         val ping = SshMsgPing()
         ping.setData(createByteString(payload))
         ping._check()
-        writePacket(SshEnums.MessageType.SSH_MSG_PING.id().toInt(), ping.toByteArray())
+        writePacket(SshEnums.MessageType.SSH_MSG_PING.id().toInt(), ping.toByteArray(4L + ping.data().lenData()))
     }
 
     internal suspend fun sendWindowAdjust(recipientChannel: Int, bytesToAdd: Int) {
@@ -3183,7 +3205,7 @@ class SshConnection(
 
         writePacket(
             SshEnums.MessageType.SSH_MSG_CHANNEL_WINDOW_ADJUST.id().toInt(),
-            msg.toByteArray(),
+            msg.toByteArray(8),
         )
     }
 
@@ -3195,7 +3217,7 @@ class SshConnection(
 
         writePacket(
             SshEnums.MessageType.SSH_MSG_CHANNEL_EOF.id().toInt(),
-            msg.toByteArray(),
+            msg.toByteArray(4),
         )
     }
 
@@ -3273,7 +3295,7 @@ class SshConnection(
         }
         writePacket(
             SshEnums.MessageType.SSH_MSG_UNIMPLEMENTED.id().toInt(),
-            msg.toByteArray(),
+            msg.toByteArray(4),
         )
     }
 
@@ -3334,12 +3356,14 @@ class SshConnection(
                 val loopError = loopException ?: Exception("Packet loop terminated")
                 withContext(NonCancellable) {
                     connectionScope.cancel()
+                    remoteForwarders.clear()
                     closeTransport()
                     protocolExecutor.run(awaitWrites = false) {
                         runCatching { stateMachine.disconnect() }
                         channelRegistry.disconnectAll(loopError)
                         pendingConnect?.completeExceptionally(loopError)
                         pendingConnect = null
+                        infoRequestChannel = null
                         pendingAuth.completeExceptionally(loopError)
                         pendingChannelRequests.values.forEach { it.completeExceptionally(loopError) }
                         pendingChannelRequests.clear()
@@ -3377,11 +3401,27 @@ class SshConnection(
     suspend fun openSessionChannel(
         initialWindowSize: Int = sessionWindowSize,
         maxPacketSize: Int = 32 * 1024,
-    ): SessionChannel? = openSessionChannel(initialWindowSize, maxPacketSize, bufferedStdout = false)
+    ): SessionChannel? = openSessionChannel(
+        initialWindowSize,
+        maxPacketSize,
+        bufferedStdout = false,
+        // MangoSSH requests forwarding itself, per profile, once its consent policy is installed.
+        requestAgentForwarding = false,
+    )
 
-    internal suspend fun openBufferedSessionChannel(initialWindowSize: Int): SessionChannel? = openSessionChannel(initialWindowSize, 32 * 1024, bufferedStdout = true)
+    internal suspend fun openBufferedSessionChannel(initialWindowSize: Int): SessionChannel? = openSessionChannel(
+        initialWindowSize,
+        32 * 1024,
+        bufferedStdout = true,
+        requestAgentForwarding = false,
+    )
 
-    private suspend fun openSessionChannel(initialWindowSize: Int, maxPacketSize: Int, bufferedStdout: Boolean): SessionChannel? {
+    private suspend fun openSessionChannel(
+        initialWindowSize: Int,
+        maxPacketSize: Int,
+        bufferedStdout: Boolean,
+        requestAgentForwarding: Boolean,
+    ): SessionChannel? {
         val localChannelNumber = allocateChannelNumber()
 
         logger.info("Opening session channel (local=$localChannelNumber)")
@@ -3392,6 +3432,11 @@ class SshConnection(
         val lifecycle = newChannelStateMachine(SshChannelState.OPENING)
         try {
             protocolExecutor.run(ready = ::localCommandsReady) {
+                // A queued open can run after disconnect but before the protocol executor stops.
+                if (stateMachine.isDisconnected() || !connectionScope.isActive) {
+                    throw TransportException("Connection closed")
+                }
+
                 channelRegistry.registerPendingSession(localChannelNumber, deferred, lifecycle) { confirmationMsg ->
                     val remoteChannelNumber = confirmationMsg.senderChannel().toInt()
                     val remoteWindow = confirmationMsg.initialWindowSize()
@@ -3445,6 +3490,12 @@ class SshConnection(
 
         try {
             deferred.await()
+            val opened = channel ?: return null
+            if (requestAgentForwarding && !opened.requestAgentForwarding()) {
+                opened.close()
+                return null
+            }
+            return opened
         } catch (failure: Throwable) {
             if (admitted) {
                 deferred.cancel()
@@ -3454,8 +3505,6 @@ class SshConnection(
             }
             throw failure
         }
-
-        return channel
     }
 
     internal suspend fun beginChannelRequest(
@@ -3529,7 +3578,7 @@ class SshConnection(
 
         writePacket(
             SshEnums.MessageType.SSH_MSG_CHANNEL_CLOSE.id().toInt(),
-            msg.toByteArray(),
+            msg.toByteArray(4),
         )
     }
 
@@ -3574,7 +3623,7 @@ class SshConnection(
 
                 outboundPacketController.writePacket(
                     SshEnums.MessageType.SSH_MSG_PING.id().toInt(),
-                    ping.toByteArray(),
+                    ping.toByteArray(4L + ping.data().lenData()),
                     beforeWrite = {
                         pendingPings[seq] = current.copy(sentTimeNs = System.nanoTime())
                     },
@@ -3630,7 +3679,7 @@ class SshConnection(
 /**
  * Returns the list of password-based auth methods to attempt, in the order they should be tried.
  *
- * By default, `keyboard-interactive` is preferred when both methods are available.
+ * By default, try `keyboard-interactive` first. The caller excludes `password` after a challenge.
  * When [preferPasswordAuth] is true and `password` is available, `password` is tried first;
  * `keyboard-interactive` is not tried when `password` is available and [preferPasswordAuth] is set.
  */
@@ -3644,7 +3693,7 @@ internal fun selectPasswordMethods(
 
     return when {
         hasKbd && hasPassword && preferPasswordAuth -> listOf(AuthMethod.Password)
-        hasKbd && hasPassword -> listOf(AuthMethod.KeyboardInteractive)
+        hasKbd && hasPassword -> listOf(AuthMethod.KeyboardInteractive, AuthMethod.Password)
         hasKbd -> listOf(AuthMethod.KeyboardInteractive)
         hasPassword -> listOf(AuthMethod.Password)
         else -> emptyList()

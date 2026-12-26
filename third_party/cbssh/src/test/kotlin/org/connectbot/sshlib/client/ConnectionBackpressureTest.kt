@@ -19,6 +19,7 @@ package org.connectbot.sshlib.client
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -32,18 +33,26 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.connectbot.sshlib.AgentIdentity
+import org.connectbot.sshlib.AgentProvider
+import org.connectbot.sshlib.AgentResult
+import org.connectbot.sshlib.AgentSigningContext
 import org.connectbot.sshlib.AuthResult
 import org.connectbot.sshlib.ConnectResult
 import org.connectbot.sshlib.HostKeyVerifier
 import org.connectbot.sshlib.PublicKey
+import org.connectbot.sshlib.Timeouts
 import org.connectbot.sshlib.protocol.SshEnums
 import org.connectbot.sshlib.transport.PipedTransport
 import org.connectbot.sshlib.transport.Transport
+import org.connectbot.sshlib.transport.TransportException
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.nio.ByteBuffer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -81,9 +90,40 @@ class ConnectionBackpressureTest {
             server.sendForwardedTcpipChannelOpen(100, "127.0.0.1", 8080, "127.0.0.1", 12345)
             withTimeout(1_000) { entered.await() }
             connection.unregisterRemoteForwarder("127.0.0.1:8080")
-            withTimeout(1_000) { released.await() }
+            assertTrue(released.isCompleted)
+            // Repeated removal must remain safe once the handler scope is gone.
+            connection.unregisterRemoteForwarder("127.0.0.1:8080")
             server.sendForwardedTcpipChannelOpen(101, "127.0.0.1", 8080, "127.0.0.1", 12345)
             assertEquals(101L, withTimeout(1_000) { server.awaitChannelOpenFailure() }.recipientChannel())
+        }
+    }
+
+    @Test
+    fun `failed remote forward rejection disconnects without an uncaught retry`() = runTest {
+        fixture(ignoreTransportErrors = true) { connection, server, transport ->
+            connection.registerRemoteForwarder("127.0.0.1:8080") { _, _, _, _, sender, _, _ ->
+                transport.failWrite = true
+                connection.sendChannelOpenFailurePublic(sender, 2, "local connect failed", "")
+            }
+            val disconnected = backgroundScope.async { connection.disconnectedFlow.first() }
+            runCurrent()
+            server.sendForwardedTcpipChannelOpen(100, "127.0.0.1", 8080, "127.0.0.1", 12345)
+            assertIs<TransportException>(withTimeout(1_000) { disconnected.await() })
+            runCurrent()
+            assertTrue(transport.closed.isCompleted)
+        }
+    }
+
+    @Test
+    fun `failed forwarding registration retires its delivery worker`() = runTest {
+        fixture { connection, _, _ ->
+            val first = ForwardingChannel(connection, backgroundScope, 1, 2, 32768, 32768)
+            connection.registerForwardingChannel(first)
+            val duplicate = ForwardingChannel(connection, backgroundScope, 1, 3, 32768, 32768)
+            assertFailsWith<IllegalStateException> { connection.registerForwardingChannel(duplicate) }
+            runCurrent()
+            assertEquals(1, connection.deliveryResources.size)
+            assertTrue(duplicate.delivery.isAborted)
         }
     }
 
@@ -104,6 +144,24 @@ class ConnectionBackpressureTest {
                 assertTrue(request.await().isFailure)
                 assertTrue(opening.await().isFailure)
             }
+        }
+    }
+
+    @Test
+    fun `timed out forwarding open still closes a late confirmation`() = runTest {
+        fixture { connection, server, _ ->
+            connection.autoDisconnectOnLastChannelClose = false
+            val opening = backgroundScope.async {
+                assertFailsWith<TimeoutCancellationException> {
+                    connection.openDirectTcpipChannel("localhost", 22, "127.0.0.1", 12345)
+                }
+            }
+            val request = server.awaitChannelOpen()
+            advanceTimeBy(Timeouts.FORWARD_SETUP_TIMEOUT_MS + 1)
+            opening.await()
+            server.sendChannelOpenConfirmation(request.senderChannel().toInt(), senderChannel = 100)
+            assertEquals(SshEnums.MessageType.SSH_MSG_CHANNEL_CLOSE, withTimeout(1_000) { server.awaitClosingPacket() })
+            server.sendChannelClose(request.senderChannel().toInt())
         }
     }
 
@@ -425,7 +483,41 @@ class ConnectionBackpressureTest {
         return assertNotNull(opening.await())
     }
 
-    private suspend fun TestScope.fixture(ignoreTransportErrors: Boolean = false, rekeyBytesLimit: Long = Long.MAX_VALUE, block: suspend TestScope.(SshConnection, FakeSshServer, PausedTransport) -> Unit) {
+    @Test
+    fun `agent reply write failure disconnects without escaping the worker`() = runTest {
+        fixture(ignoreTransportErrors = true) { connection, server, transport ->
+            connection.enableAgentForwarding(object : AgentProvider {
+                override suspend fun getIdentities() = AgentResult.Success(emptyList<AgentIdentity>())
+                override suspend fun signData(context: AgentSigningContext) = AgentResult.Success(null)
+            })
+            server.sendChannelOpen("auth-agent@openssh.com", senderChannel = 78)
+            val confirmation = withTimeout(5_000) { server.awaitChannelOpenConfirmation() }
+            runCurrent()
+            val disconnected = backgroundScope.async { connection.disconnectedFlow.first() }
+            runCurrent()
+            transport.failWrite = true
+            server.sendChannelData(confirmation.senderChannel().toInt(), ByteBuffer.allocate(5).putInt(1).put(11).array())
+            runCurrent()
+            assertIs<TransportException>(withTimeout(1_000) { disconnected.await() })
+            assertTrue(transport.closed.isCompleted)
+        }
+    }
+
+    @Test
+    fun `timer rekey write failure disconnects once without escaping the worker`() = runTest {
+        fixture(ignoreTransportErrors = true, interval = 60_000) { connection, _, transport ->
+            val failures = mutableListOf<Throwable?>()
+            backgroundScope.launch { connection.disconnectedFlow.collect { failures.add(it) } }
+            runCurrent()
+            transport.failWrite = true
+            advanceTimeBy(60_001)
+            runCurrent()
+            assertIs<TransportException>(failures.single())
+            assertTrue(transport.closed.isCompleted)
+        }
+    }
+
+    private suspend fun TestScope.fixture(ignoreTransportErrors: Boolean = false, interval: Long = Long.MAX_VALUE, rekeyBytesLimit: Long = Long.MAX_VALUE, block: suspend TestScope.(SshConnection, FakeSshServer, PausedTransport) -> Unit) {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val (client, peer) = PipedTransport.create()
         val transport = PausedTransport(client)
@@ -437,7 +529,7 @@ class ConnectionBackpressureTest {
                 override suspend fun verify(key: PublicKey): Boolean = true
             },
             coroutineDispatcher = dispatcher,
-            rekeyIntervalMs = Long.MAX_VALUE,
+            rekeyIntervalMs = interval,
             rekeyBytesLimit = rekeyBytesLimit,
         )
         try {
@@ -478,7 +570,10 @@ class ConnectionBackpressureTest {
 
         fun releaseAll() = gates.forEach { it.release.complete(Unit) }
 
+        var failWrite = false
+
         override suspend fun write(data: ByteArray) {
+            if (failWrite) throw TransportException("simulated socket write failure")
             if (skip > 0) {
                 skip--
                 delegate.write(data)
