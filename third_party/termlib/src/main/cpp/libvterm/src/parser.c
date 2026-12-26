@@ -398,7 +398,9 @@ string_state:
 
   if(string_start) {
     size_t string_len = bytes + pos - string_start;
-    if(vt->parser.in_esc)
+    /* An ESC held over from an earlier byte or write is not part of this run,
+     * so there may be nothing here to exclude. */
+    if(vt->parser.in_esc && string_len)
       string_len -= 1;
     string_fragment(vt, string_start, string_len, false);
   }

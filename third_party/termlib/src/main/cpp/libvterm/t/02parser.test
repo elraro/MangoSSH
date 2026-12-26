@@ -311,3 +311,9 @@ PUSH "\e[12\x{7f}3m"
 PUSH "AB\x{7f}C"
   text 0x41,0x42
   text 0x43
+
+!C0 after a held ESC at the end of a string write leaves an empty fragment
+PUSH "\e]8;;x\e\r"
+  osc [8 ";x\x1b"
+  control 13
+  osc ""

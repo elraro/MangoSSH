@@ -398,7 +398,11 @@ void vterm_mouse_button(VTerm *vt, int button, bool pressed, VTermModifier mod);
 
 #define CSI_ARG_IS_MISSING(a) (CSI_ARG(a) == CSI_ARG_MISSING)
 #define CSI_ARG_OR(a,def)     (CSI_ARG(a) == CSI_ARG_MISSING ? (def) : CSI_ARG(a))
-#define CSI_ARG_COUNT(a)      (CSI_ARG(a) == CSI_ARG_MISSING || CSI_ARG(a) == 0 ? 1 : CSI_ARG(a))
+/* Counts are added to cursor positions, so bound them well inside an int. No
+ * screen is this large; every user clamps to the screen size afterwards. */
+#define CSI_ARG_COUNT_MAX     0xFFFF
+#define CSI_ARG_COUNT(a)      (CSI_ARG(a) == CSI_ARG_MISSING || CSI_ARG(a) == 0 ? 1 : \
+                               CSI_ARG(a) > CSI_ARG_COUNT_MAX ? CSI_ARG_COUNT_MAX : CSI_ARG(a))
 
 typedef struct {
   int (*text)(const char *bytes, size_t len, void *user);

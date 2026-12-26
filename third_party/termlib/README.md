@@ -112,7 +112,11 @@ and built by AGP/CMake with NDK r27d. The Maven AAR is no longer a native input.
 path normalization; `native-patches/keyboard-protocols.patch` adds the legacy,
 xterm modifyOtherKeys and kitty "disambiguate" key encodings and their libvterm
 tests. `native-patches/screen-resize-size-arithmetic.patch` keeps screen resize
-allocation, row offsets and move lengths in `size_t` arithmetic. Verify with
+allocation, row offsets and move lengths in `size_t` arithmetic.
+`native-patches/bounds-hardening.patch` fixes memory errors that remote output
+could trigger: control-string length underflow when ESC ends a fragment, REP of
+wide glyphs past the row, restoring a saved cursor after a shrink, double-width
+lines on one column, and overflowing cursor and selection arithmetic. Verify with
 `python3 tools/native/termlib.py /path/to/pinned-upstream` (or
 `python3 tools/native/vendor_audit.py verify termlib`); `--update` is an explicit
 source maintenance operation that replaces the imported native tree.

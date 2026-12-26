@@ -59,3 +59,16 @@ PUSH "\e[H\eM"
 PUSH "\e[20;6HFG"
   putglyph 0x46 1 19,5 dwl
   putglyph 0x47 1 19,6 dwl
+
+!Text past the end of a double-width line without autowrap
+RESET
+PUSH "\e[?7l\e[80G\e#6A"
+  putglyph 0x41 1 0,39 dwl
+PUSH "\e[?7h"
+
+!Double-width line on a single column
+RESET
+RESIZE 25,1
+PUSH "\e#6A"
+  putglyph 0x41 1 0,0 dwl
+RESIZE 25,80

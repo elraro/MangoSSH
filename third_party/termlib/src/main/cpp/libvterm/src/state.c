@@ -390,6 +390,9 @@ static int on_text(const char bytes[], size_t len, void *user)
       }
       state->at_phantom = 0;
       rowwidth = THISROWWIDTH(state);
+      /* Without autowrap the cursor can be past the end of a double-width line. */
+      if(state->pos.col >= rowwidth)
+        state->pos.col = rowwidth - 1;
       if(width > rowwidth - state->pos.col)
         width = rowwidth - state->pos.col;
     }
@@ -584,6 +587,11 @@ static void savecursor(VTermState *state, int save)
     VTermPos oldpos = state->pos;
 
     state->pos = state->saved.pos;
+    /* The terminal may have shrunk since the position was saved. */
+    if(state->pos.row >= state->rows)
+      state->pos.row = state->rows - 1;
+    if(state->pos.col >= state->cols)
+      state->pos.col = state->cols - 1;
 
     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, state->saved.mode.cursor_visible);
     settermprop_bool(state, VTERM_PROP_CURSORBLINK,   state->saved.mode.cursor_blink);
@@ -1107,6 +1115,9 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x48: // CUP - ECMA-48 8.3.21
     row = CSI_ARG_OR(args[0], 1);
     col = argcount < 2 || CSI_ARG_IS_MISSING(args[1]) ? 1 : CSI_ARG(args[1]);
+    // keep the origin offset below from overflowing
+    UBOUND(row, CSI_ARG_COUNT_MAX);
+    UBOUND(col, CSI_ARG_COUNT_MAX);
     // zero-based
     state->pos.row = row-1;
     state->pos.col = col-1;
@@ -1304,7 +1315,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     count = CSI_ARG_COUNT(args[0]);
     col = state->pos.col + count;
     UBOUND(col, row_width);
-    while (state->pos.col < col) {
+    /* A wide glyph needs all of its columns; never split it at the margin. */
+    while (state->pos.col < col && state->pos.col + state->combine_width <= row_width) {
       putglyph(state, state->combine_chars, state->combine_width, state->pos);
       state->pos.col += state->combine_width;
     }
@@ -1330,6 +1342,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
   case 0x64: // VPA - ECMA-48 8.3.158
     row = CSI_ARG_OR(args[0], 1);
+    UBOUND(row, CSI_ARG_COUNT_MAX);
     state->pos.row = row-1;
     if(state->mode.origin)
       state->pos.row += state->scrollregion_top;
@@ -1345,6 +1358,9 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x66: // HVP - ECMA-48 8.3.63
     row = CSI_ARG_OR(args[0], 1);
     col = argcount < 2 || CSI_ARG_IS_MISSING(args[1]) ? 1 : CSI_ARG(args[1]);
+    // keep the origin offset below from overflowing
+    UBOUND(row, CSI_ARG_COUNT_MAX);
+    UBOUND(col, CSI_ARG_COUNT_MAX);
     // zero-based
     state->pos.row = row-1;
     state->pos.col = col-1;
@@ -1820,6 +1836,8 @@ static void osc_selection(VTermState *state, VTermStringFragment frag)
         while(frag.len && frag.str[0] == '=')
           frag.str++, frag.len--;
 
+        /* Leftover bits would corrupt the count packed into recvpartial. */
+        x = 0;
         n = 0;
       }
       else {
@@ -1871,7 +1889,7 @@ static void osc_selection(VTermState *state, VTermStringFragment frag)
     }
 
     if(n)
-      state->tmp.selection.recvpartial = (n << 24) | x;
+      state->tmp.selection.recvpartial = ((uint32_t)n << 24) | x;
   }
 }
 
