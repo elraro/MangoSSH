@@ -50,7 +50,7 @@ runs:
         sudo apt-get install --yes autoconf automake binutils bison cmake gettext gperf \
           libtool ninja-build pkg-config python3 rsync texinfo unzip zip
     - name: Cache pinned toolchains
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           .tools/android-ndk-linux/${{ steps.toolchains.outputs.ndk }}
@@ -58,7 +58,7 @@ runs:
         # The fetch scripts verify archive hashes; this key only avoids downloads.
         key: native-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/toolchains.json', 'tools/fetch-android-ndk.sh', 'tools/fetch-go.sh', 'tools/lib/toolchains.sh', 'tools/lib/go-toolchain.sh') }}
     - name: Cache Go module dependencies for tsnetbridge
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .tools/go-mod-cache
         key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tsnetbridge/go.mod', 'native/tsnetbridge/go.sum') }}
@@ -67,14 +67,14 @@ runs:
     # can bring back older entries, which the saving job prunes before upload.
     - name: Cache local component outputs
       if: inputs.component-cache == 'save'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/native/cache
         key: native-components-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/toolchains.json', 'tools/fdroid-sources.lock', 'native/mosh/recipes/**', 'tools/native/build.py', 'tools/native/artifacts.py', 'tools/native/state.py', 'tools/native/termlib.py', 'tools/native/gradle-entry.sh', 'tools/build-tsnet-android.sh', 'tools/normalize-tsnet-aar.py', 'tools/generate-tsnet-notices.py', 'tools/lib/*.sh', 'tools/patches/tailscale-*.patch', 'native/tsnetbridge/**') }}
         restore-keys: native-components-v2-${{ runner.os }}-${{ runner.arch }}-
     - name: Restore local component outputs
       if: inputs.component-cache == 'restore'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: build/native/cache
         key: native-components-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/toolchains.json', 'tools/fdroid-sources.lock', 'native/mosh/recipes/**', 'tools/native/build.py', 'tools/native/artifacts.py', 'tools/native/state.py', 'tools/native/termlib.py', 'tools/native/gradle-entry.sh', 'tools/build-tsnet-android.sh', 'tools/normalize-tsnet-aar.py', 'tools/generate-tsnet-notices.py', 'tools/lib/*.sh', 'tools/patches/tailscale-*.patch', 'native/tsnetbridge/**') }}

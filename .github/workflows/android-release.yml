@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: Run Release Please
         id: release
-        uses: googleapis/release-please-action@v5
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -74,7 +74,7 @@ jobs:
 
     steps:
       - name: Check out source and native Mosh source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-please.outputs.sha || inputs.release_tag || github.ref }}
           submodules: recursive
@@ -83,7 +83,7 @@ jobs:
       # source at that tag, but load the prefetch helper from this workflow's
       # commit so CI fixes do not require rewriting a published version tag.
       - name: Check out release workflow tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: .tools/release-workflow
@@ -92,13 +92,13 @@ jobs:
           persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Restore Gradle dependencies
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: true
 
@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload release build performance reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MangoSSH-release-build-performance-${{ github.sha }}
           path: |
@@ -217,7 +217,7 @@ jobs:
           python3 tools/native/verify-tsnet-api.py
 
       - name: Upload native provenance, debug symbols, and R8 mappings
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MangoSSH-release-native-${{ github.sha }}
           path: |
@@ -232,7 +232,7 @@ jobs:
           retention-days: 90
 
       - name: Upload verified unsigned release packages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MangoSSH-release-unsigned-${{ github.sha }}
           path: |
@@ -260,7 +260,7 @@ jobs:
 
     steps:
       - name: Download verified unsigned release packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: MangoSSH-release-unsigned-${{ github.sha }}
           path: unsigned
@@ -349,7 +349,7 @@ jobs:
           )
 
       - name: Upload signed APK and AAB
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MangoSSH-signed-${{ github.sha }}
           path: |
