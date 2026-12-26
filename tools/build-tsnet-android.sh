@@ -180,7 +180,7 @@ TAILSCALE_MODULE_DIR="$GOPATH_ROOT/src/tailscale.com"
 export GO111MODULE=off
 export GOPATH="$GOPATH_ROOT"
 export GOFLAGS="-trimpath"
-go test -run '^TestStampedVersion$' -tags mangossh_versioncheck -ldflags "$TAILSCALE_LDFLAGS" ./...
+go test -run '^(TestStampedVersion|TestSecureRuntimeDefaults)$' -tags mangossh_versioncheck -ldflags "$TAILSCALE_LDFLAGS" ./...
 
 UNSTRIPPED_AAR="$WORK_DIR/mangossh-tsnet-unstripped.aar"
 ABIS="${ABIS:-arm64-v8a armeabi-v7a x86 x86_64}"

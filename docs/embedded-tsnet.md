@@ -37,11 +37,11 @@ Settings → Embedded Tailscale. The bridge passes that URL to
 
 The reproducible bridge build pins:
 
-- Go `1.27.4`;
+- Go `1.27.5`;
 - JDK 17 supplied by the build environment (`tools/fetch-jdk17.sh` can prepare
   checksum-pinned Eclipse Temurin `17.0.19+10` before compilation);
 - Android NDK `27.3.13750724` (r27d);
-- `tailscale.com v1.106.5`;
+- `tailscale.com v1.106.7`;
 - `golang.org/x/mobile v0.0.0-20260709172247-6129f5bee9d5`.
 
 Local and GitHub release preparation use `tools/fetch-go.sh` to install the
@@ -61,11 +61,13 @@ disabled. A source mismatch, skipped hunk, or unexpected result stops the build.
 
 `tools/lib/tsnet-version.sh` reads `native/toolchains.json` for the pinned
 upstream tag and commit and provides the linker stamps consumed by Tailscale's
-`version.Long()` and `version.Short()`. Both report `1.106.5`, including in the
+`version.Long()` and `version.Short()`. Both report `1.106.7`, including in the
 GOPATH gomobile build where Go module build information is absent. The upstream
 commit is stamped separately; the MangoSSH source and patch retain the local
-changes' provenance. Stamped version tests run with the same flags before
-binding the Android libraries.
+changes' provenance. The same flags clear the GODEBUG defaults that Go would
+otherwise take from its oldest supported release in GOPATH mode, such as SHA-1
+TLS signatures and disabled ML-KEM key exchange. Stamped version and runtime
+default tests run with the same flags before binding the Android libraries.
 
 The audited patch is deliberately narrow. It disables creation of the raw
 logtail buffer when no-support logging is disabled, routes the loopback SOCKS5
@@ -112,7 +114,7 @@ downloaded local-development toolchains, and intermediate build trees are
 ignored build artifacts; the vendored Go source is versioned input.
 
 For the network-isolated F-Droid path, export the externally provided JDK 17,
-Android SDK/NDK r27d, Go 1.27.4, and pinned Mosh dependency source roots, then
+Android SDK/NDK r27d, Go 1.27.5, and pinned Mosh dependency source roots, then
 run `tools/build-fdroid-release.sh`. The entry point rejects signing variables,
 sets the Go proxy and checksum database offline, and creates only the unsigned
 release APK.

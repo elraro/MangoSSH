@@ -27,7 +27,7 @@ submodules), ncurses (`mirror/ncurses` 6.4) and nettle srclibs under
 The tsnet bridge now generates its vendor tree in a build directory. Drop
 the two `native/tsnetbridge/vendor/` scan exceptions for new entries. In
 `build`, after returning to the repository root and building Go from the
-`go@go1.27.4` srclib, populate the module cache while network access is
+`go@go1.27.5` srclib, populate the module cache while network access is
 available. The following excerpt shows the remaining scan exceptions and
 the last steps before F-Droid runs Gradle.
 
@@ -38,7 +38,7 @@ the last steps before F-Droid runs Gradle.
     build:
       # ... keep the pkgconf and Go builds and Mosh source links ...
       - mkdir -p .tools/go
-      - ln -s $$go$$ .tools/go/1.27.4
+      - ln -s $$go$$ .tools/go/1.27.5
       - bash tools/fetch-tsnet-deps.sh
       - python3 tools/native/build.py verify-sources
     ndk: r27d

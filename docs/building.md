@@ -23,7 +23,7 @@ export MANGOSSH_MOSH_DEPS_DIR="$PWD/.fdroid/sources"
 ```
 
 Set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK.
-Go `1.27.4`, gomobile, NDK `27.3.13750724`, and tsnet patch hashes are pinned
+Go `1.27.5`, gomobile, NDK `27.3.13750724`, and tsnet patch hashes are pinned
 in `native/toolchains.json` (sourced by `tools/lib/toolchains.sh`). `go.mod`
 and `go.sum` lock the Go module graph and verify `.tools/go-mod-cache`
 offline without committing a `vendor/` directory.

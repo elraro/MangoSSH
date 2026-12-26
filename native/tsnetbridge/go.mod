@@ -1,8 +1,8 @@
 module website.sung.mangossh/tsnetbridge
 
-go 1.27.4
+go 1.27.5
 
-require tailscale.com v1.106.5
+require tailscale.com v1.106.7
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
