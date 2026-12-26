@@ -93,6 +93,12 @@ internal data class HostEditorDraft(
         if (!overrides.isValid()) add(HostEditorPage.ADVANCED)
     }
 
+    /** Turning forwarding on starts from per-signature approval unless a policy was already chosen. */
+    fun withAgentForwarding(enabled: Boolean) = copy(
+        agentForwarding = enabled,
+        agentPolicy = if (enabled && !agentForwarding && agentPolicy == HostAgentPolicy()) HostAgentPolicy.NEWLY_ENABLED else agentPolicy,
+    )
+
     /** Retains existing host metadata instead of resetting favorites or usage when editing. */
     fun toProfileDraft() = ConnectionProfileDraft(
         id = id, label = label, hostname = hostname, username = username, port = requireNotNull(portText.toIntOrNull()),

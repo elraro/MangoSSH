@@ -785,6 +785,11 @@ class MangoSshViewModel @JvmOverloads constructor(
         terminalBehaviorStore.setBoldAsBright(enabled)
     }
 
+    /** Applies immediately to every session. */
+    fun setTerminalAllowRemoteClipboard(enabled: Boolean) {
+        terminalBehaviorStore.setAllowRemoteClipboard(enabled)
+    }
+
     /** Applied to sessions created after this call; live sessions are unaffected. */
     fun setTerminalAutoDetectUrls(enabled: Boolean) {
         terminalBehaviorStore.setAutoDetectUrls(enabled)

@@ -3,6 +3,7 @@ package website.sung.mangossh.presentation
 import org.junit.Assert.*
 import org.junit.Test
 import website.sung.mangossh.domain.*
+import website.sung.mangossh.data.vault.PortForwardType
 
 /** Pure draft checks prevent hidden invalid fields and metadata loss during the UI restructure. */
 class HostEditorStateTest {
@@ -32,6 +33,25 @@ class HostEditorStateTest {
         controller.back { dismissed = true }
         assertTrue(dismissed)
         assertFalse(controller.confirmDiscard)
+    }
+
+    @Test fun enablingAgentForwardingRequiresApprovalWithoutChangingSavedChoices() {
+        val fresh = HostEditorDraft.from(host()).withAgentForwarding(true)
+        assertTrue(fresh.agentForwarding && fresh.agentPolicy.confirmEachSignature)
+        // An existing host that already forwards keeps its stored policy.
+        val saved = HostEditorDraft.from(host().copy(agentForwarding = true))
+        assertEquals(HostAgentPolicy(), saved.withAgentForwarding(true).agentPolicy)
+        val chosen = HostAgentPolicy(listOf("key"), false, 60)
+        assertEquals(chosen, HostEditorDraft.from(host().copy(agentPolicy = chosen)).withAgentForwarding(true).agentPolicy)
+    }
+
+    @Test fun phoneListenersWarnWhenTheyLeaveLoopback() {
+        for (type in listOf(PortForwardType.LOCAL, PortForwardType.DYNAMIC)) {
+            assertNotNull(publicBindWarning(type, "0.0.0.0"))
+            assertNotNull(publicBindWarning(type, "192.0.2.1"))
+            for (host in listOf("", "127.0.0.1", " LOCALHOST ", "::1")) assertNull(publicBindWarning(type, host))
+        }
+        assertNull(publicBindWarning(PortForwardType.REMOTE, "0.0.0.0"))
     }
 
     @Test fun hiddenMissingReferencesIdentifyTheirOwnPages() {

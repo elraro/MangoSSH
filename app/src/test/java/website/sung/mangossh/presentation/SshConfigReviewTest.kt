@@ -6,6 +6,7 @@ import org.junit.Test
 import website.sung.mangossh.data.vault.AuthenticationSummary
 import website.sung.mangossh.domain.ConnectionProfile
 import website.sung.mangossh.domain.ConnectionProtocol
+import website.sung.mangossh.domain.HostAgentPolicy
 import website.sung.mangossh.domain.SshConfigImport
 
 /** Verifies mapping and stale-reference checks independently from viewport composition. */
@@ -26,6 +27,15 @@ class SshConfigReviewTest {
         assertFalse(review.ready(index(a)))
         assertFalse(review.ready(index(a, b.copy(protocol = ConnectionProtocol.MOSH))))
         assertFalse(review.ready(index(a, b.copy(jumpProfileIds = listOf(a.id)))))
+    }
+
+    @Test fun importedAgentForwardingAsksBeforeEverySignature() {
+        val review = SshConfigReview(SshConfigImport.parse("User ${name()}\nHost ${name()}\nForwardAgent yes\nHost ${name()}\n"))
+        val index = SshReviewIndex(review, emptyList(), emptyList())
+        review.acceptedIssues = true
+        val (forwarding, plain) = review.profiles(index).partition { it.agentForwarding }
+        assertTrue(forwarding.single().agentPolicy.confirmEachSignature)
+        assertEquals(HostAgentPolicy(), plain.single().agentPolicy)
     }
 
     @Test fun importedAliasesWinAndEveryCredentialIssueAndJumpMustRemainValid() {

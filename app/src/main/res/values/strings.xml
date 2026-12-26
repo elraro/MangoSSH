@@ -545,6 +545,8 @@
     <string name="settings_terminal_bold_as_bright_summary">Bold text using a low-intensity color switches to its bright counterpart, matching common terminal behavior.</string>
     <string name="settings_terminal_auto_detect_urls_title">Detect URLs in output</string>
     <string name="settings_terminal_auto_detect_urls_summary">Scans visible text for plain-text URLs so they can be tapped, in addition to explicit terminal hyperlinks.</string>
+    <string name="settings_terminal_remote_clipboard_title">Allow remote clipboard writes</string>
+    <string name="settings_terminal_remote_clipboard_summary">Lets programs on the server copy text to this phone, as tmux and Vim do. Turn off if you connect to servers you do not trust.</string>
     <string name="settings_terminal_keep_screen_on_title">Keep screen on</string>
     <string name="settings_terminal_keep_screen_on_summary">Prevents the screen from sleeping while a terminal is open.</string>
     <string name="settings_terminal_start_in_immersive_title">Start in immersive mode</string>
@@ -626,6 +628,7 @@
     <string name="backup_history_limit">Keep 10 previous versions. Restoring creates another local recovery point.</string>
     <string name="backup_history_empty">No previous versions.</string>
     <string name="backup_passphrase">Backup encryption passphrase</string>
+    <string name="backup_passphrase_minimum">Use at least 12 characters.</string>
     <string name="backup_use_saved">Use saved passphrase</string>
     <string name="backup_confirm_password">Confirm new passphrase</string>
     <string name="backup_remember">Remember on this device</string>
@@ -1049,6 +1052,7 @@
     <string name="app_lock_disable_confirm_message">Removes your application PIN, biometric unlock, and automatic locking on this device.</string>
     <string name="backup_webdav_password_keep_empty">Leave blank to keep the saved password.</string>
     <string name="port_forward_dynamic_public_bind_warning">Listening outside localhost exposes an unauthenticated SOCKS5 proxy on that interface.</string>
+    <string name="port_forward_local_public_bind_warning">Listening outside localhost lets anyone on that network use this forward without authentication.</string>
     <string name="port_forward_auth_notification_title">Port forward waiting for approval</string>
     <string name="port_forward_auth_notification_text">Open MangoSSH to confirm reconnecting a protected port forward.</string>
     <string name="tsnet_approval_pending">This device is still waiting for approval. Check Embedded Tailscale in Settings and retry after approval.</string>

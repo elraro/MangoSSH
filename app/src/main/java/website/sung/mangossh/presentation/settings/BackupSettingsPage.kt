@@ -279,6 +279,12 @@ private enum class BackupAction(val remote: Boolean = false, val creating: Boole
     EXPORT(creating = true), IMPORT, UPLOAD(remote = true, creating = true), DOWNLOAD(remote = true), HISTORY(remote = true),
 }
 
+/** Backups leave the device, so a new passphrase must resist offline guessing; opening accepts any. */
+internal const val MIN_NEW_BACKUP_PASSPHRASE_LENGTH = 12
+
+internal fun acceptsBackupPassphrase(passphrase: String, confirmation: String, creating: Boolean): Boolean =
+    if (creating) passphrase.length >= MIN_NEW_BACKUP_PASSPHRASE_LENGTH && passphrase == confirmation else passphrase.isNotEmpty()
+
 @Composable
 private fun PasswordDialog(action: BackupAction, remembered: Boolean, onDismiss: () -> Unit, onConfirm: (String?, Boolean, Boolean) -> Unit) {
     var password by remember { mutableStateOf("") }
@@ -299,7 +305,8 @@ private fun PasswordDialog(action: BackupAction, remembered: Boolean, onDismiss:
                 BackupSupportingText(if (action.creating) R.string.backup_password_create_detail else R.string.backup_password_open_detail)
                 if (remembered) CheckLine(stringResource(R.string.backup_use_saved), useSaved) { useSaved = it }
                 if (!useSaved) {
-                    PasswordField(password, { password = it }, R.string.backup_passphrase)
+                    PasswordField(password, { password = it }, R.string.backup_passphrase,
+                        supportingText = if (action.creating) R.string.backup_passphrase_minimum else null)
                     if (action.creating) PasswordField(confirmation, { confirmation = it }, R.string.backup_confirm_password)
                 }
                 if ((!useSaved && action != BackupAction.HISTORY) || action == BackupAction.EXPORT) HorizontalDivider()
@@ -307,7 +314,7 @@ private fun PasswordDialog(action: BackupAction, remembered: Boolean, onDismiss:
                 if (action == BackupAction.EXPORT) CheckLine(stringResource(R.string.backup_include_config), includeConfig) { includeConfig = it }
             }
         },
-        confirmButton = { TextButton(enabled = useSaved || (password.isNotEmpty() && (!action.creating || password == confirmation)), onClick = {
+        confirmButton = { TextButton(enabled = useSaved || acceptsBackupPassphrase(password, confirmation, action.creating), onClick = {
             onConfirm(if (useSaved) null else password, rememberPassword && !useSaved, includeConfig)
             password = ""; confirmation = ""
         }) { Text(stringResource(R.string.common_continue)) } },

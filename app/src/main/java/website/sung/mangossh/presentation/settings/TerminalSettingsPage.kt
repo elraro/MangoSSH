@@ -114,6 +114,13 @@ private fun TerminalBehaviorCard(
             modifier = Modifier.testTag("settings_auto_detect_urls_switch"),
         )
         SettingsSwitchRow(
+            title = stringResource(R.string.settings_terminal_remote_clipboard_title),
+            summary = stringResource(R.string.settings_terminal_remote_clipboard_summary),
+            checked = behavior.allowRemoteClipboard,
+            onCheckedChange = callbacks.onSetAllowRemoteClipboard,
+            modifier = Modifier.testTag("settings_remote_clipboard_switch"),
+        )
+        SettingsSwitchRow(
             title = stringResource(R.string.settings_terminal_keep_screen_on_title),
             summary = stringResource(R.string.settings_terminal_keep_screen_on_summary),
             checked = behavior.keepScreenOn,

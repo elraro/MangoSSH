@@ -61,7 +61,10 @@ internal class SessionTerminalStore(
             onKeyboardInput = { bytes -> onKeyboardInput(sessionId, bytes) },
             onResize = { dimensions -> onResize(sessionId, dimensions.columns, dimensions.rows) },
             onClipboardCopy = { selected ->
-                _clipboardCopies.tryEmit(TerminalClipboardCopy(sessionId = sessionId, text = selected))
+                // Read per request so turning it off also covers sessions that are already open.
+                if (behaviorProvider().allowRemoteClipboard) {
+                    _clipboardCopies.tryEmit(TerminalClipboardCopy(sessionId = sessionId, text = selected))
+                }
             },
             autoDetectUrls = behavior.autoDetectUrls,
             boldAsBright = behavior.boldAsBright,

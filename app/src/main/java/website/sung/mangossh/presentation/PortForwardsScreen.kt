@@ -80,6 +80,17 @@ import website.sung.mangossh.session.sessionRoute
 
 private val LOOPBACK_BIND_HOSTS = setOf("127.0.0.1", "localhost", "::1")
 
+/** Phone listeners have no authentication, so any address beyond loopback is open to that network. */
+internal fun publicBindWarning(type: PortForwardType, bindHost: String): Int? {
+    val host = bindHost.trim().lowercase()
+    if (host.isEmpty() || host in LOOPBACK_BIND_HOSTS) return null
+    return when (type) {
+        PortForwardType.DYNAMIC -> R.string.port_forward_dynamic_public_bind_warning
+        PortForwardType.LOCAL -> R.string.port_forward_local_public_bind_warning
+        PortForwardType.REMOTE -> null
+    }
+}
+
 /** Show saved rules alongside the listeners and retries they actually own. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -504,9 +515,9 @@ internal fun PortForwardRuleDialog(
                     value = bindHost,
                     onValueChange = { bindHost = it },
                     label = { Text(stringResource(if (type == PortForwardType.REMOTE) R.string.port_forward_server_bind else R.string.port_forward_phone_bind)) },
-                    supportingText = if (type == PortForwardType.DYNAMIC && bindHost.trim().let { it.isNotEmpty() && it.lowercase() !in LOOPBACK_BIND_HOSTS }) {
-                        { Text(stringResource(R.string.port_forward_dynamic_public_bind_warning), color = MaterialTheme.colorScheme.error) }
-                    } else null,
+                    supportingText = publicBindWarning(type, bindHost)?.let { warning ->
+                        { Text(stringResource(warning), color = MaterialTheme.colorScheme.error) }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("forward_bind_address"),
                 )

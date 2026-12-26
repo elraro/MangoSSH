@@ -45,6 +45,7 @@ internal fun rememberSettingsCallbacks(
                 onSetScrollbackLines = viewModel::setTerminalScrollbackLines,
                 onSetBoldAsBright = viewModel::setTerminalBoldAsBright,
                 onSetAutoDetectUrls = viewModel::setTerminalAutoDetectUrls,
+                onSetAllowRemoteClipboard = viewModel::setTerminalAllowRemoteClipboard,
                 onSetKeepScreenOn = viewModel::setTerminalKeepScreenOn,
                 onSetMaxPinchZoomScale = viewModel::setTerminalMaxPinchZoomScale,
                 onSetPasteConfirmationMode = viewModel::setTerminalPasteConfirmationMode,

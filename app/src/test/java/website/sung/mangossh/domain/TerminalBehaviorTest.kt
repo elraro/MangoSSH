@@ -20,6 +20,7 @@ class TerminalBehaviorTest {
         assertFalse(behavior.startInImmersiveMode)
         assertEquals(TerminalShortcutBarVisibility.SHOW, behavior.shortcutBarVisibility)
         assertFalse(behavior.volumeKeysAdjustFontSize)
+        assertTrue(behavior.allowRemoteClipboard)
     }
 
     /** Deliberately not the prior behavior: Ctrl+Enter should insert a newline in Claude Code and Codex. */

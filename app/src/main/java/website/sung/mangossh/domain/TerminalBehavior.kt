@@ -115,6 +115,8 @@ data class TerminalBehavior(
     val shortcutBarVisibility: TerminalShortcutBarVisibility = TerminalShortcutBarVisibility.DEFAULT,
     val volumeKeysAdjustFontSize: Boolean = false,
     val localShortcuts: Map<TerminalLocalAction, Char> = emptyMap(),
+    /** Whether remote programs may replace the phone clipboard through OSC 52. */
+    val allowRemoteClipboard: Boolean = true,
 ) {
     /**
      * Produces a safe persisted value when preferences are damaged or from a

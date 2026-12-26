@@ -62,6 +62,9 @@ class TerminalBehaviorStore(context: Context) {
     fun setVolumeKeysAdjustFontSize(enabled: Boolean) =
         update { it.copy(volumeKeysAdjustFontSize = enabled) }
 
+    /** Persists whether remote programs may write the phone clipboard. */
+    fun setAllowRemoteClipboard(enabled: Boolean) = update { it.copy(allowRemoteClipboard = enabled) }
+
     /** Binds a local action to Ctrl+Shift and [letter], or restores remote handling with null. */
     fun setLocalShortcut(action: TerminalLocalAction, letter: Char?) = update { behavior ->
         val remaining = behavior.localShortcuts - action
@@ -107,6 +110,7 @@ class TerminalBehaviorStore(context: Context) {
                 readString(localShortcutKey(action))?.singleOrNull()?.let { action to it }
             }.toMap(),
             volumeKeysAdjustFontSize = volumeKeysAdjustFontSize,
+            allowRemoteClipboard = readBoolean(KEY_ALLOW_REMOTE_CLIPBOARD, true),
         ).normalized()
     }
 
@@ -147,6 +151,7 @@ class TerminalBehaviorStore(context: Context) {
                 putString(localShortcutKey(action), behavior.localShortcuts[action]?.toString())
             }
             putBoolean(KEY_VOLUME_KEYS_FONT_SIZE, behavior.volumeKeysAdjustFontSize)
+            putBoolean(KEY_ALLOW_REMOTE_CLIPBOARD, behavior.allowRemoteClipboard)
         }
     }
 
@@ -165,5 +170,6 @@ class TerminalBehaviorStore(context: Context) {
         const val KEY_START_IN_IMMERSIVE_MODE = "start_in_immersive_mode"
         const val KEY_SHORTCUT_BAR_VISIBILITY = "shortcut_bar_visibility"
         const val KEY_VOLUME_KEYS_FONT_SIZE = "volume_keys_font_size"
+        const val KEY_ALLOW_REMOTE_CLIPBOARD = "allow_remote_clipboard"
     }
 }

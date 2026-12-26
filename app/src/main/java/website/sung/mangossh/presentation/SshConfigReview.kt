@@ -29,7 +29,9 @@ internal class SshConfigReview(preview: SshConfigPreview) {
             val candidate = row.candidate
             ConnectionProfile(id = row.id, label = candidate.alias, hostname = candidate.hostname,
                 port = candidate.port, username = row.username, authenticationId = row.authenticationId,
-                agentForwarding = candidate.forwardAgent, overrides = row.overrides,
+                agentForwarding = candidate.forwardAgent,
+                agentPolicy = if (candidate.forwardAgent) HostAgentPolicy.NEWLY_ENABLED else HostAgentPolicy(),
+                overrides = row.overrides,
                 jumpProfileIds = candidate.proxyJumps.map { requireNotNull(index.jump(it)) })
         }
     }

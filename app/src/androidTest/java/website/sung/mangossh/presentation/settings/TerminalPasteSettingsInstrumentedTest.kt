@@ -43,6 +43,7 @@ class TerminalPasteSettingsInstrumentedTest {
                             onSetScrollbackLines = {},
                             onSetBoldAsBright = {},
                             onSetAutoDetectUrls = {},
+                            onSetAllowRemoteClipboard = {},
                             onSetKeepScreenOn = {},
                             onSetMaxPinchZoomScale = {},
                             onSetPasteConfirmationMode = store::setPasteConfirmationMode,

@@ -153,6 +153,7 @@ internal data class TerminalSettingsCallbacks(
     val onSetScrollbackLines: (Int) -> Unit,
     val onSetBoldAsBright: (Boolean) -> Unit,
     val onSetAutoDetectUrls: (Boolean) -> Unit,
+    val onSetAllowRemoteClipboard: (Boolean) -> Unit,
     val onSetKeepScreenOn: (Boolean) -> Unit,
     val onSetMaxPinchZoomScale: (Float) -> Unit,
     val onSetPasteConfirmationMode: (TerminalPasteConfirmationMode) -> Unit,

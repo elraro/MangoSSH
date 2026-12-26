@@ -52,6 +52,7 @@ class TerminalChromeSettingsInstrumentedTest {
                             onSetScrollbackLines = {},
                             onSetBoldAsBright = {},
                             onSetAutoDetectUrls = {},
+                            onSetAllowRemoteClipboard = {},
                             onSetKeepScreenOn = {},
                             onSetMaxPinchZoomScale = {},
                             onSetPasteConfirmationMode = {},
