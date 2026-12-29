@@ -20,14 +20,18 @@ package org.connectbot.sshlib.client
 import io.ktor.network.selector.SelectorManager
 import io.ktor.network.sockets.Socket
 import io.ktor.network.sockets.aSocket
+import io.ktor.network.sockets.awaitClosed
 import io.ktor.network.sockets.openReadChannel
 import io.ktor.network.sockets.openWriteChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.connectbot.sshlib.PortForwarder
+import org.connectbot.sshlib.Timeouts
 import org.connectbot.sshlib.protocol.SshChannelState
 import org.slf4j.LoggerFactory
 
@@ -80,7 +84,7 @@ internal class RemotePortForwarder(
     @Volatile
     private var _isActive = true
 
-    override val isActive: Boolean get() = _isActive
+    override val isActive: Boolean get() = _isActive && scope.isActive
 
     override val activity get() = connections.activity()
     override val status get() = connections.status
@@ -106,23 +110,23 @@ internal class RemotePortForwarder(
         try {
             val localChannelNumber = connection.allocateChannelNumber()
 
-            val connectedSocket = aSocket(selectorManager).tcp().connect(localHost, localPort)
-            socket = connectedSocket
+            val connectedSocket = withTimeoutOrNull(Timeouts.FORWARD_SETUP_TIMEOUT_MS) {
+                aSocket(selectorManager).tcp().connect(localHost, localPort).also { socket = it }
+            } ?: error("Timed out connecting to local target")
 
-            val fwdChannel = ForwardingChannel(
-                connection,
-                scope,
-                localChannelNumber,
-                senderChannel,
-                maxPacketSize,
-                remoteWindowSizeInitial = initialWindow,
-                initialWindowSize = 256 * 1024,
-                lifecycle = connection.newChannelStateMachine(SshChannelState.OPEN),
-            )
-            connection.registerForwardingChannel(fwdChannel)
-            registeredChannel = fwdChannel
-
-            connection.protocolExecutor.run {
+            val fwdChannel = connection.protocolExecutor.run {
+                val channel = ForwardingChannel(
+                    connection,
+                    scope,
+                    localChannelNumber,
+                    senderChannel,
+                    maxPacketSize,
+                    remoteWindowSizeInitial = initialWindow,
+                    initialWindowSize = 256 * 1024,
+                    lifecycle = connection.newChannelStateMachine(SshChannelState.OPEN),
+                )
+                connection.registerForwardingChannel(channel)
+                registeredChannel = channel
                 connection.sendChannelOpenConfirmationPublic(
                     recipientChannel = senderChannel,
                     senderChannel = localChannelNumber,
@@ -130,6 +134,7 @@ internal class RemotePortForwarder(
                     maximumPacketSize = 32 * 1024,
                 )
                 confirmationSent = true
+                channel
             }
 
             val readChannel = connectedSocket.openReadChannel()
@@ -141,11 +146,15 @@ internal class RemotePortForwarder(
                 readChannel,
                 writeChannel,
                 releaseSocket = {
-                    connectedSocket.close()
-                    selectorManager.close()
+                    try { connectedSocket.close() } catch (_: Exception) {}
+                    try { selectorManager.close() } catch (_: Exception) {}
                 },
                 onActivity = connections::touch,
                 onFinished = connections::remove,
+                drainSocket = {
+                    connectedSocket.close()
+                    connectedSocket.awaitClosed()
+                },
             )
             handedOff = true
             if (!connections.add(forwarder) { _isActive }) {
@@ -155,8 +164,8 @@ internal class RemotePortForwarder(
             forwarder.start()
         } catch (e: Exception) {
             if (!handedOff) {
-                socket?.close()
-                selectorManager.close()
+                try { socket?.close() } catch (_: Exception) {}
+                try { selectorManager.close() } catch (_: Exception) {}
             }
             logger.warn("Failed to handle incoming forwarded-tcpip: ${e.message}")
             withContext(NonCancellable) {
@@ -193,9 +202,14 @@ internal class RemotePortForwarder(
         connections.stopped()
 
         val key = "$remoteBindAddress:$remoteBindPort"
-        connection.unregisterRemoteForwarder(key)
         try {
+            connection.unregisterRemoteForwarder(key)
             connection.sendCancelTcpipForward(remoteBindAddress, remoteBindPort)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A failed write means the transport is gone; it must not escape as a stop() error.
+            connection.transportFailed(failure)
         } finally {
             // A blocked cancellation packet must not retain local forwarding sockets.
             connections.snapshot().forEach { it.abort() }

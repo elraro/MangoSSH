@@ -7,13 +7,15 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal const val TERMINAL_INPUT_BUFFER_BYTES = 1024 * 1024
+
 /** One FIFO writer; admission is synchronous and the budget includes the in-flight write. */
 internal class TerminalTransport(
     scope: CoroutineScope,
     private val output: OutputStream,
     private val onFailure: (Throwable) -> Unit,
     private val onOverflow: () -> Unit,
-    private val maxBytes: Int = 1024 * 1024,
+    private val maxBytes: Int = TERMINAL_INPUT_BUFFER_BYTES,
 ) {
     private val lock = Any()
     private val queue = ArrayDeque<ByteArray>()
@@ -32,6 +34,8 @@ internal class TerminalTransport(
                     }
                 }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             if (synchronized(lock) { !closed }) onFailure(failure)
         } finally { discardQueued() }
@@ -108,7 +112,12 @@ internal class TerminalResizeQueue(
                 val newer = withTimeoutOrNull(settleMillis) { sizes.receiveCatching() } ?: break
                 latest = newer.getOrNull() ?: return@launch
             }
-            runCatching { resize(latest.first, latest.second) }
+            try {
+                resize(latest.first, latest.second)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
         }
     }
     fun offer(columns: Int, rows: Int) { if (columns > 0 && rows > 0) sizes.trySend(columns to rows) }

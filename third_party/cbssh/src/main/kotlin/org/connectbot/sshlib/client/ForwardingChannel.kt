@@ -18,10 +18,14 @@
 package org.connectbot.sshlib.client
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.connectbot.sshlib.SshException
+import org.connectbot.sshlib.protocol.SshChannelAcceptedTransition
 import org.connectbot.sshlib.protocol.SshChannelEffect
 import org.connectbot.sshlib.protocol.SshChannelState
 import org.connectbot.sshlib.protocol.SshChannelStateMachine
@@ -37,6 +41,8 @@ internal class ForwardingChannel(
     private val initialWindowSize: Int = 256 * 1024,
     private val lifecycle: SshChannelStateMachine = SshChannelStateMachine(SshChannelState.OPEN),
 ) {
+    internal enum class Termination { PEER_CLOSE, DISCONNECTED }
+
     companion object {
         private val logger = LoggerFactory.getLogger(ForwardingChannel::class.java)
     }
@@ -46,6 +52,11 @@ internal class ForwardingChannel(
         remoteInitial = remoteWindowSizeInitial,
     )
     private val windowAvailable = Channel<Unit>(Channel.CONFLATED)
+    private val termination = CompletableDeferred<Termination>()
+    @Volatile private var peerClosed = false
+
+    // A window adjustment wakes one receiver. Keep competing writers on the mutex.
+    private val writeMutex = Mutex()
 
     private val incomingIngress = Channel<ByteArray>(Channel.UNLIMITED)
     private val _incomingData = Channel<ByteArray>(Channel.RENDEZVOUS)
@@ -58,6 +69,7 @@ internal class ForwardingChannel(
             try {
                 for (data in incomingIngress) {
                     _incomingData.send(data)
+                    if (data.isEmpty()) continue
                     val adjust = window.releaseLocal(data.size)
                     if (inboundDeliveryOpen) {
                         try {
@@ -92,6 +104,11 @@ internal class ForwardingChannel(
 
     val isOpen: Boolean get() = lifecycle.isOpen
 
+    internal val receivedClose: Boolean get() = peerClosed
+
+    /** EOF only seals ingress. A full close or disconnect also ends the outbound pump. */
+    internal suspend fun awaitTermination(): Termination = termination.await()
+
     internal suspend fun onData(data: ByteArray) {
         if (!lifecycle.receiveData { transition ->
                 // After a local CLOSE the peer may still send data until its own CLOSE arrives
@@ -99,7 +116,7 @@ internal class ForwardingChannel(
                 if (SshChannelEffect.DELIVER_DATA !in transition.effects) return@receiveData
                 window.consumeLocal(data.size)
                 if (incomingIngress.trySend(data).isFailure) {
-                    throw org.connectbot.sshlib.SshException("Received data for a closed forwarding stream")
+                    throw SshException("Received data for a closed forwarding stream")
                 }
             }
         ) {
@@ -131,6 +148,8 @@ internal class ForwardingChannel(
     internal suspend fun onClose() {
         if (!lifecycle.receiveClose { transition ->
                 logger.debug("Forwarding channel $localChannelNumber closed")
+                peerClosed = true
+                termination.complete(Termination.PEER_CLOSE)
                 finishInboundDelivery()
                 if (SshChannelEffect.SEND_CLOSE in transition.effects) {
                     try {
@@ -151,6 +170,7 @@ internal class ForwardingChannel(
 
     internal suspend fun onDisconnected() {
         lifecycle.disconnect { transition ->
+            termination.complete(Termination.DISCONNECTED)
             abortInboundDelivery()
             windowAvailable.close()
             if (SshChannelEffect.CLOSE_CHANNEL in transition.effects) {
@@ -159,7 +179,7 @@ internal class ForwardingChannel(
         }
     }
 
-    internal suspend fun receiveRequest(action: suspend () -> Unit): Boolean = lifecycle.receiveRequest { action() }
+    internal suspend fun receiveRequest(wantReply: Boolean, action: suspend (SshChannelAcceptedTransition) -> Unit): Boolean = lifecycle.receiveRequest(wantReply, action)
 
     private fun finishInboundDelivery() {
         inboundDeliveryOpen = false
@@ -171,11 +191,13 @@ internal class ForwardingChannel(
         delivery.abort()
     }
 
-    suspend fun sendData(data: ByteArray) {
+    suspend fun sendData(data: ByteArray) = writeMutex.withLock {
         var offset = 0
         while (offset < data.size) {
             while (window.remoteRemaining <= 0) {
-                windowAvailable.receive()
+                if (windowAvailable.receiveCatching().isClosed) {
+                    throw SshException("Cannot send data after EOF or CLOSE on forwarding channel $localChannelNumber")
+                }
             }
             var chunkSize = 0
             if (!lifecycle.sendData {
@@ -193,7 +215,10 @@ internal class ForwardingChannel(
     }
 
     suspend fun sendEof() {
-        lifecycle.sendEof { connection.sendChannelEof(remoteChannelNumber) }
+        lifecycle.sendEof {
+            windowAvailable.close()
+            connection.sendChannelEof(remoteChannelNumber)
+        }
     }
 
     suspend fun close() {

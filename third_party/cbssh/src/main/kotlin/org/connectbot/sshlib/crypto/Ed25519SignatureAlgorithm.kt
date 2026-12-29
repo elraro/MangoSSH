@@ -34,9 +34,10 @@ internal object Ed25519SignatureAlgorithm : SshSignatureAlgorithm {
         val keyBlob = pubKey.keyBlob() as SshEd25519PublicKeyBlob
         val rawKey = keyBlob.key().data()
 
-        val sigBlob = sig.signatureBlob() as SshEd25519SignatureBlob
+        val signature = (sig.signatureBlob() as SshEd25519SignatureBlob).signature().data()
+        if (rawKey.size != 32 || signature.size != 64) return false
         return try {
-            Ed25519Verify(rawKey).verify(sigBlob.signature().data(), data)
+            Ed25519Verify(rawKey).verify(signature, data)
             true
         } catch (_: java.security.GeneralSecurityException) { false }
     }

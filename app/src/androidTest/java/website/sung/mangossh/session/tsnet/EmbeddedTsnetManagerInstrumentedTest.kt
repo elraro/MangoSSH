@@ -19,9 +19,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -237,6 +239,96 @@ class EmbeddedTsnetManagerInstrumentedTest {
             while (factory.closed.get() != 1) delay(10)
         }
         assertFalse(manager.foregroundRequired.value)
+    }
+
+    @Test
+    fun foregroundFailureRetiresRuntimeBeforeWaitingForNativeStart() = runBlocking {
+        val startEntered = CompletableDeferred<Unit>()
+        val foregroundFailureReturned = CompletableDeferred<Unit>()
+        val closeEnteredBeforeRelease = CompletableDeferred<Boolean>()
+        val releaseStart = CountDownLatch(1)
+        val factory = FakeBackendFactory(
+            onStart = {
+                startEntered.complete(Unit)
+                releaseStart.await()
+            },
+            onClose = { closeEnteredBeforeRelease.complete(releaseStart.count != 0L) },
+        )
+        val manager = EmbeddedTsnetManager(
+            context = isolatedContext(),
+            scope = isolatedScope(),
+            stateStore = FakeStateStore(enrolled = false),
+            backendFactory = factory,
+            foregroundStarter = {},
+        )
+        val enrolling = launch { manager.beginBrowserEnrollment() }
+        try {
+            withTimeout(5_000) { startEntered.await() }
+            assertTrue(manager.foregroundRequired.value)
+            launch(Dispatchers.Main) {
+                manager.onForegroundServiceUnavailable()
+                foregroundFailureReturned.complete(Unit)
+            }
+            withTimeout(5_000) {
+                foregroundFailureReturned.await()
+                manager.status.first { it.phase == EmbeddedTsnetPhase.FAILED }
+                manager.foregroundRequired.first { !it }
+            }
+            assertNull(withTimeoutOrNull(500) { closeEnteredBeforeRelease.await() })
+        } finally {
+            releaseStart.countDown()
+        }
+        withTimeout(5_000) {
+            enrolling.join()
+            assertFalse(closeEnteredBeforeRelease.await())
+            while (factory.closed.get() == 0) delay(10)
+        }
+        assertEquals(1, factory.closed.get())
+        assertEquals(EmbeddedTsnetPhase.FAILED, manager.status.value.phase)
+    }
+
+    @Test
+    fun cancellingEnrollmentRetryDuringNativeCloseReleasesItsReservation() = runBlocking {
+        val closeEntered = CompletableDeferred<Unit>()
+        val releaseClose = CountDownLatch(1)
+        val factory = FakeBackendFactory(
+            remainWaitingForLogin = true,
+            onClose = {
+                closeEntered.complete(Unit)
+                check(releaseClose.await(10, TimeUnit.SECONDS))
+            },
+        )
+        val manager = EmbeddedTsnetManager(
+            context = isolatedContext(),
+            scope = isolatedScope(),
+            stateStore = FakeStateStore(enrolled = false),
+            backendFactory = factory,
+            foregroundStarter = {},
+        )
+        manager.beginBrowserEnrollment()
+        withTimeout(5_000) {
+            manager.status.first { it.phase == EmbeddedTsnetPhase.WAITING_FOR_LOGIN }
+        }
+
+        val retry = launch(Dispatchers.Main) { manager.beginBrowserEnrollment() }
+        try {
+            withTimeout(5_000) { closeEntered.await() }
+            assertEquals(EmbeddedTsnetPhase.STARTING, manager.status.value.phase)
+            retry.cancel()
+        } finally {
+            releaseClose.countDown()
+        }
+        withTimeout(5_000) { retry.join() }
+
+        assertEquals(EmbeddedTsnetPhase.FAILED, manager.status.value.phase)
+        assertFalse(manager.foregroundRequired.value)
+        assertEquals(1, factory.created.get())
+        assertEquals(1, factory.closed.get())
+        withTimeout(5_000) {
+            manager.beginBrowserEnrollment()
+            manager.status.first { it.phase == EmbeddedTsnetPhase.WAITING_FOR_LOGIN }
+        }
+        assertEquals(2, factory.created.get())
     }
 
     @Test
@@ -512,6 +604,88 @@ class EmbeddedTsnetManagerInstrumentedTest {
         }
     }
 
+    @Test
+    fun browsingSharesTheNodeButOnlyPendingOrActiveSessionsNeedForeground() = runBlocking<Unit> {
+        val factory = FakeBackendFactory(waitForStartupStatus = { true })
+        val manager = EmbeddedTsnetManager(
+            context = isolatedContext(), scope = isolatedScope(), stateStore = FakeStateStore(true),
+            backendFactory = factory, foregroundStarter = {}, readinessTimeoutMillis = 2_000,
+        )
+        manager.setDeviceBrowsing(true)
+        withTimeout(5_000) {
+            while (factory.started.get() == 0) delay(5)
+            factory.listeners.single().onStatus("needs_approval", "")
+            manager.status.first { it.phase == EmbeddedTsnetPhase.WAITING_FOR_APPROVAL }
+        }
+        assertFalse(manager.foregroundRequired.value)
+
+        val cancelled = async { manager.acquire() }
+        withTimeout(5_000) { manager.foregroundRequired.first { it } }
+        cancelled.cancelAndJoin()
+        assertTrue(cancelled.isCancelled)
+        assertFalse(manager.foregroundRequired.value)
+
+        val pending = async { runCatching { manager.acquire() }.exceptionOrNull() }
+        withTimeout(5_000) { manager.foregroundRequired.first { it } }
+        val failure = withTimeout(5_000) { pending.await() }
+        assertTrue(failure is TsnetReadinessTimeoutException && failure.awaitingApproval)
+        assertFalse(manager.foregroundRequired.value)
+        assertEquals(EmbeddedTsnetPhase.WAITING_FOR_APPROVAL, manager.status.value.phase)
+        assertEquals(0, manager.status.value.activeSessions)
+        assertEquals(0, factory.closed.get())
+
+        val retry = async { manager.acquire() }
+        withTimeout(5_000) { manager.foregroundRequired.first { it } }
+        factory.listeners.single().onStatus("running", "")
+        val lease = withTimeout(5_000) { retry.await() }
+        try {
+            assertTrue(manager.foregroundRequired.value)
+            assertEquals(1, manager.status.value.activeSessions)
+            assertEquals(1, factory.created.get())
+        } finally {
+            lease.close()
+        }
+        withTimeout(5_000) { manager.foregroundRequired.first { !it } }
+        assertEquals(0, manager.status.value.activeSessions)
+        assertEquals(0, factory.closed.get())
+        manager.setDeviceBrowsing(false)
+    }
+
+    @Test
+    fun readinessTimeoutExplainsPendingApprovalWithoutCancellingTheCaller() = runBlocking<Unit> {
+        val factory = FakeBackendFactory(waitForStartupStatus = { true })
+        val manager = EmbeddedTsnetManager(
+            context = isolatedContext(), scope = isolatedScope(), stateStore = FakeStateStore(true),
+            backendFactory = factory, foregroundStarter = {}, readinessTimeoutMillis = 1_000,
+        )
+        val pending = async { runCatching { manager.acquire() }.exceptionOrNull() }
+        withTimeout(5_000) {
+            while (factory.started.get() == 0) delay(5)
+            factory.listeners.single().onStatus("needs_approval", "")
+            manager.status.first { it.phase == EmbeddedTsnetPhase.WAITING_FOR_APPROVAL }
+        }
+        val failure = withTimeout(5_000) { pending.await() }
+        assertTrue(failure is TsnetReadinessTimeoutException && failure.awaitingApproval)
+        assertEquals(0, manager.status.value.activeSessions)
+        assertEquals(1, factory.closed.get())
+    }
+
+    @Test
+    fun slowStartupAndCallerCancellationHaveDistinctOutcomes() = runBlocking<Unit> {
+        val factory = FakeBackendFactory(waitForStartupStatus = { true })
+        val manager = EmbeddedTsnetManager(
+            context = isolatedContext(), scope = isolatedScope(), stateStore = FakeStateStore(true),
+            backendFactory = factory, foregroundStarter = {}, readinessTimeoutMillis = 750,
+        )
+        val failure = runCatching { withTimeout(5_000) { manager.acquire() } }.exceptionOrNull()
+        assertTrue(failure is TsnetReadinessTimeoutException && !failure.awaitingApproval)
+        val caller = async { manager.acquire() }
+        withTimeout(5_000) { while (factory.started.get() < 2) delay(5) }
+        caller.cancelAndJoin()
+        assertTrue(caller.isCancelled)
+        assertEquals(2, factory.closed.get())
+    }
+
     private class FakeStateStore(enrolled: Boolean) : EmbeddedTsnetStateStore {
         val values = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         val clearCalls = AtomicInteger()
@@ -554,6 +728,8 @@ class EmbeddedTsnetManagerInstrumentedTest {
         private val loginUrl: String = "",
         private val waitForStartupStatus: () -> Boolean = { false },
         private val onLogout: () -> Unit = {},
+        private val onStart: () -> Unit = {},
+        private val onClose: () -> Unit = {},
     ) : EmbeddedTsnetBackendFactory {
         val listeners = java.util.concurrent.CopyOnWriteArrayList<StatusListener>()
         val created = AtomicInteger()
@@ -586,6 +762,7 @@ class EmbeddedTsnetManagerInstrumentedTest {
                     activeAtStart += active.get()
                     started.incrementAndGet()
                     authKeyWasNonEmpty.set(authKey.isNotEmpty())
+                    onStart()
                     if (waitForStartupStatus()) return
                     if (remainWaitingForLogin) {
                         listener.onStatus("needs_login", loginUrl)
@@ -619,6 +796,7 @@ class EmbeddedTsnetManagerInstrumentedTest {
                 }
 
                 override fun close() {
+                    onClose()
                     closed.incrementAndGet()
                 }
             }

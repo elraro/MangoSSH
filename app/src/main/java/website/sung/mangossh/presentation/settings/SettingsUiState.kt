@@ -6,7 +6,7 @@ import website.sung.mangossh.data.vault.CommandSnippet
 import website.sung.mangossh.data.vault.SshKeySummary
 import website.sung.mangossh.data.vault.AuthenticationSummary
 import website.sung.mangossh.data.vault.VaultStatus
-import website.sung.mangossh.data.vault.WebDavConfig
+import website.sung.mangossh.data.vault.WebDavSummary
 import website.sung.mangossh.domain.AppLockDelay
 import website.sung.mangossh.domain.AppThemeMode
 import website.sung.mangossh.domain.AppThemePreferences
@@ -18,7 +18,10 @@ import website.sung.mangossh.domain.TerminalBehavior
 import website.sung.mangossh.domain.TerminalCustomColors
 import website.sung.mangossh.domain.TerminalDelKeyMode
 import website.sung.mangossh.domain.TerminalFont
+import website.sung.mangossh.domain.TerminalPasteConfirmationMode
 import website.sung.mangossh.domain.TerminalRightAltMode
+import website.sung.mangossh.domain.TerminalLocalAction
+import website.sung.mangossh.domain.TerminalShortcutBarVisibility
 import website.sung.mangossh.domain.TerminalShortcutConfig
 import website.sung.mangossh.domain.TerminalThemeId
 import website.sung.mangossh.presentation.AppLanguage
@@ -83,13 +86,14 @@ internal data class ConnectionSettingsState(
 internal data class SecuritySettingsState(
     val lock: AppLockConfiguration,
     val lockBusy: Boolean = false,
+    val blockScreenshots: Boolean = false,
 )
 
 /** State shown on the Backup & sync detail page. */
 @Immutable
 internal data class BackupSettingsState(
     val vaultStatus: VaultStatus,
-    val webDavConfig: WebDavConfig?,
+    val webDavSummary: WebDavSummary?,
     val operation: website.sung.mangossh.data.vault.BackupOperationState = website.sung.mangossh.data.vault.BackupOperationState(),
 )
 
@@ -149,8 +153,11 @@ internal data class TerminalSettingsCallbacks(
     val onSetScrollbackLines: (Int) -> Unit,
     val onSetBoldAsBright: (Boolean) -> Unit,
     val onSetAutoDetectUrls: (Boolean) -> Unit,
+    val onSetAllowRemoteClipboard: (Boolean) -> Unit,
     val onSetKeepScreenOn: (Boolean) -> Unit,
     val onSetMaxPinchZoomScale: (Float) -> Unit,
+    val onSetPasteConfirmationMode: (TerminalPasteConfirmationMode) -> Unit,
+    val onSetStartInImmersiveMode: (Boolean) -> Unit = {},
 )
 
 @Immutable
@@ -159,6 +166,9 @@ internal data class ShortcutSettingsCallbacks(
     val onSetRightAltMode: (TerminalRightAltMode) -> Unit,
     val onSetDelKeyMode: (TerminalDelKeyMode) -> Unit,
     val onSetCtrlEnterSendsLineFeed: (Boolean) -> Unit,
+    val onSetShortcutBarVisibility: (TerminalShortcutBarVisibility) -> Unit = {},
+    val onSetVolumeKeysAdjustFontSize: (Boolean) -> Unit = {},
+    val onSetLocalShortcut: (TerminalLocalAction, Char?) -> Unit = { _, _ -> },
 )
 
 @Immutable
@@ -179,11 +189,12 @@ internal data class SecuritySettingsCallbacks(
     val onSetAutoLockDelay: (AppLockDelay) -> Unit,
     val onSetReauthentication: (website.sung.mangossh.security.ReauthenticationMode) -> Unit = {},
     val onClearEditorDrafts: () -> Unit = {},
+    val onSetBlockScreenshots: (Boolean) -> Unit = {},
 )
 
 @Immutable
 internal data class BackupSettingsCallbacks(
-    val onSaveWebDav: (endpoint: String, username: String, password: String, remoteFileName: String) -> Unit,
+    val onSaveWebDav: (endpoint: String, username: String, password: String?, remoteFileName: String, operation: website.sung.mangossh.presentation.EditorSaveOperation) -> Unit,
     val onClearWebDav: () -> Unit,
     val onPrepareExport: (String?, Boolean, Boolean) -> Unit,
     val onWriteExport: (android.net.Uri?) -> Unit,

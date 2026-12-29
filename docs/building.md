@@ -13,29 +13,38 @@ git submodule update --init --recursive
 bash tools/fetch-fdroid-sources.sh
 bash tools/fetch-android-ndk.sh
 bash tools/fetch-go.sh
-sdkmanager 'cmake;3.22.1' 'platforms;android-26' 'platforms;android-37.0' 'build-tools;36.0.0'
+bash tools/fetch-tsnet-deps.sh
+python3 tools/native/vendor_audit.py fetch
+# Or run all preparation steps together:
+python3 tools/native/deps.py prepare
+sdkmanager 'cmake;3.22.1' 'platforms;android-26' 'platforms;android-37.1' 'build-tools;36.0.0'
 export ANDROID_NDK_HOME="$PWD/.tools/android-ndk-linux/27.3.13750724"
 export MANGOSSH_MOSH_DEPS_DIR="$PWD/.fdroid/sources"
 ```
 
-Set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK. Android Studio must use
-the same JDK. Go 1.27.3 and gomobile remain pinned by the existing Go contracts;
-`go.mod`, `go.sum` and vendor are not replaced by a second dependency database.
+Set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK.
+Go `1.27.5`, gomobile, NDK `27.3.13750724`, and tsnet patch hashes are pinned
+in `native/toolchains.json` (sourced by `tools/lib/toolchains.sh`). `go.mod`
+and `go.sum` lock the Go module graph and verify `.tools/go-mod-cache`
+offline without committing a `vendor/` directory.
 The historically named `tools/fdroid-sources.lock` is the single source lock for
 Mosh dependencies in **all** distributions. External F-Droid srclibs can provide
 the same directory layout: zlib, protobuf (recursive submodules), ncurses, nettle.
 
-The build adapters, compiler contract and vendored Go text use canonical LF
+The build adapters, compiler contract and Go bridge files use canonical LF
 endings on every host. Respect `.gitattributes` when creating Windows worktrees:
-CRLF in `vendor/modules.txt` breaks the shell version check and different file
-bytes produce different native cache identities. Binary vendor fixtures remain binary.
+different file bytes produce different native cache identities.
 
 Preparation moves a clean existing dependency checkout to the locked commit and
 resumes an interrupted fetch in place. It refuses checkouts with local changes
 and non-Git directories; preserve that work before retrying. Ordinary compilation never
 fetches tools or source, even without `-PmangosshOfflineBuild=true`. Gradle Maven
-resolution is controlled separately by `--offline`; prefetch dependencies before
-using it. CI's shared preparation action follows this same separation.
+resolution is controlled separately by `--offline` and verified against
+`gradle/verification-metadata.xml`; prefetch dependencies before
+using `--offline`. When updating Maven dependencies, refresh checksums across both
+Windows and Linux (`./gradlew --write-verification-metadata sha256 ...`) with
+`<verify-signatures>false</verify-signatures>`. CI's shared preparation action
+follows this same separation.
 
 ## Build
 
@@ -77,6 +86,17 @@ different WSL path; a Windows path there is translated through WSLENV. A custom
 be a Linux path. ABI and source-mode properties are forwarded identically, and
 both adapters force the script compilation stage offline.
 
+## Android Studio
+
+Complete [input preparation](#prepare-inputs-network-enabled) before the first
+Gradle sync. On Windows, also configure the Windows SDK/NDK and the Linux
+toolchain paths for WSL as described in [Build](#build). Open the repository root
+as a project and select your full JDK 17 as the Gradle JDK. `:app` compiles
+against the lightweight `:native:tsnetbridge-api` stub module, so Gradle sync and
+Kotlin compilation do not invoke WSL or `buildEmbeddedTsnetAar`; the real gomobile
+AAR is still built and packaged at APK/AAB assembly time and verified against the
+stub signatures by `tools/native/verify-tsnet-api.py`.
+
 ## Source policy and local edits
 
 Default `mangosshNativeSourceMode=locked` validates the exact commit, a clean
@@ -98,20 +118,22 @@ requires matching HEAD and recursive gitlinks. Dirty identities appear in the
 manifest; release builds reject worktree mode. Locked mode exports canonical Git
 blobs so Windows line-ending conversion cannot alter the compiled source.
 
-termlib JNI and libvterm come from the same upstream commit as its Kotlin import.
-To verify or replay that import against a prepared upstream checkout:
+termlib and cbssh record their pinned upstream commits, license mappings, and
+local modifications in `third_party/termlib/upstream.json` and
+`third_party/cbssh/upstream.json`:
 
 ```sh
+python3 tools/native/vendor_audit.py verify
+python3 tools/native/vendor_audit.py diff cbssh
 python3 tools/native/termlib.py /path/to/pinned-termlib
 # Explicit source maintenance only; preserve local changes first:
 python3 tools/native/termlib.py /path/to/pinned-termlib --update
 ```
 
-`third_party/termlib/native-import.json` records the source mapping and ordered
-patches. Ordinary builds consume the checked-in source and never run the importer.
-Go source updates must regenerate vendor, replay the Tailscale patch and version
-metadata, update notices, and review the complete resulting diff. `go mod verify`
-alone does not authenticate a vendor directory.
+Ordinary builds consume the checked-in source and never run the importer or
+fetcher. Go source updates must update `native/toolchains.json`, `go.mod`/`go.sum`,
+refresh `.tools/go-mod-cache` via `tools/fetch-tsnet-deps.sh`, replay the Tailscale
+patch and hash checks, update notices, and review the complete resulting diff.
 
 ## Outputs, incrementality and concurrency
 
@@ -194,8 +216,11 @@ Run the Android unit, lint and instrumentation compilation tasks in AGENTS.md.
 Native contract checks and offline bridge tests:
 
 ```sh
+python3 tools/native/deps.py verify
 python3 tools/native/test_native.py
 python3 tools/native/build.py verify-sources
+python3 tools/native/vendor_audit.py verify
+python3 tools/native/check-notices.py
 bash tools/test-mosh-no-gmp.sh
 bash tools/test-go-toolchain.sh
 bash tools/test-tsnet-bridge.sh
@@ -247,9 +272,11 @@ The standalone PTY script is a diagnostic build and writes under `build/native`.
 The F-Droid verification wrapper explicitly disables Gradle task-output caching;
 ordinary developer builds can use the cache independently of that entry point.
 
-The authoritative fdroiddata recipe remains external. Update its SDK CMake/Python
-prerequisites for this revision; previously published versions keep their original
-build recipes. Source and compiler setup must finish before network isolation.
+The authoritative fdroiddata recipe remains external. Provision
+`platforms;android-37.1` and the SDK CMake and Python prerequisites for new
+build entries that use this revision. Previously published versions keep their
+original build recipes. Source and compiler setup must finish before network
+isolation.
 
 ### Optional biometric sensor regressions
 
@@ -265,10 +292,12 @@ Never provision a developer's existing emulator or a physical phone for these te
 
 ### Disposable emulator regression diagnostics
 
-The CI workflow runs two parallel jobs, GitHub and F-Droid plus termlib, each
-with its own emulator. Each job compiles its device-test APKs and tests the host
-helpers before booting Android, so heavy Gradle work does not compete with
-system startup.
+The [Android CI workflow](../.github/workflows/android-ci.yml) runs emulator tests
+on pull requests and on manual runs with `run_device_tests` enabled (the default).
+GitHub and F-Droid each have two shards, with a disposable emulator per shard.
+The termlib suite runs once alongside the first F-Droid shard. Each shard compiles
+its device-test APKs and tests the host helpers before booting Android, so heavy
+Gradle work does not compete with system startup.
 The API 35 emulator uses the full AOSP (`default`) image, retaining SystemUI and
 DocumentsUI for real system-picker tests. The Google APIs image repeatedly
 reached preflight with NexusLauncher already in an ANR dialog, even after
@@ -284,8 +313,10 @@ An ANR dialog seen while settling is still fatal, and preflight still rejects
 any ANR dialog before running tests.
 `tools/run-device-regressions.sh` is CI-only and requires those prebuilt APKs. It
 starts loopback SSH/echo and normal/stalled resource fixtures and runs the suites
-named by `DEVICE_SUITES` (default `github fdroid termlib`) sequentially, checking
-each selected suite's JUnit reports. Before each suite it checks the
+named by `DEVICE_SUITES` (default `github fdroid termlib`) sequentially. CI sets
+`DEVICE_SHARD` to select a subset of the app suite and checks that the combined
+shard results cover every planned app test exactly once. The runner checks each
+selected suite's JUnit reports. Before each suite it checks the
 emulator and focused window, rejects an existing ANR dialog, explicitly enables
 and verifies deep Doze before exercising IDLE and restoring ACTIVE, enables both
 networks, verifies reverse mappings, and

@@ -23,6 +23,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -48,7 +51,9 @@ import org.connectbot.sshlib.PublicKey
 import org.connectbot.sshlib.SessionExit
 import org.connectbot.sshlib.crypto.PrivateKeyReader
 import org.connectbot.sshlib.crypto.SshPublicKeyEncoder
+import org.connectbot.sshlib.protocol.ChannelRequestAuthAgentReqOpenssh
 import org.connectbot.sshlib.protocol.ChannelRequestShell
+import org.connectbot.sshlib.protocol.SshEnums
 import org.connectbot.sshlib.transport.PipedTransport
 import org.connectbot.sshlib.transport.Transport
 import org.connectbot.sshlib.transport.TransportException
@@ -56,6 +61,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -75,6 +81,46 @@ class SshConnectionFlowTest {
 
     private val acceptAllVerifier = object : HostKeyVerifier {
         override suspend fun verify(key: PublicKey): Boolean = true
+    }
+
+    @Test
+    fun `server channel keepalives receive failure in the peer channel namespace`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            val first = openSession(connection, server, dispatcher, remoteChannelNumber = 100)
+            val second = openSession(connection, server, dispatcher, remoteChannelNumber = 200)
+            repeat(3) {
+                for (session in listOf(first, second)) {
+                    server.sendUnknownChannelRequest(session.localChannelNumber, "keepalive@openssh.com", wantReply = true)
+                    assertEquals(
+                        SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE to session.remoteChannelNumber.toLong(),
+                        withTimeout(5_000) { server.awaitChannelReply() },
+                    )
+                    assertTrue(session.isOpen)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `channel requests without want reply are silent and exit status is acknowledged`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            val session = openSession(connection, server, dispatcher)
+            server.sendUnknownChannelRequest(session.localChannelNumber, "unknown@example.com", wantReply = false)
+            server.sendChannelExitStatus(session.localChannelNumber, 42, wantReply = true)
+            // The ordered success acts as a barrier: an unsolicited failure would be read first.
+            assertEquals(
+                SshEnums.MessageType.SSH_MSG_CHANNEL_SUCCESS to session.remoteChannelNumber.toLong(),
+                withTimeout(5_000) { server.awaitChannelReply() },
+            )
+            assertEquals(SessionExit.Status(42), session.exitInfo.await())
+            server.sendUnknownChannelRequest(session.localChannelNumber, "unknown@example.com", wantReply = true)
+            assertEquals(
+                SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE to session.remoteChannelNumber.toLong(),
+                withTimeout(5_000) { server.awaitChannelReply() },
+            )
+        }
     }
 
     @Test
@@ -249,7 +295,7 @@ class SshConnectionFlowTest {
             assertEquals("password", failureRequest.methodName().value())
             server.sendUserauthFailure(setOf("publickey", "keyboard-interactive"), partialSuccess = false)
 
-            assertIs<AuthResult.Failure>(withTimeout(5_000) { failure.await() })
+            assertEquals(AuthResult.Failure(setOf("publickey", "keyboard-interactive")), withTimeout(5_000) { failure.await() })
         }
     }
 
@@ -279,7 +325,7 @@ class SshConnectionFlowTest {
             assertEquals("publickey", request.methodName().value())
             server.sendUserauthFailure(setOf("password"), partialSuccess = false)
 
-            assertIs<AuthResult.Failure>(withTimeout(5_000) { auth.await() })
+            assertEquals(AuthResult.Failure(setOf("password")), withTimeout(5_000) { auth.await() })
         }
     }
 
@@ -308,6 +354,165 @@ class SshConnectionFlowTest {
             server.sendUserauthSuccess()
 
             assertEquals(AuthResult.Success, withTimeout(5_000) { auth.await() })
+        }
+    }
+
+    @Test
+    fun `overlapping keyboard interactive attempt does not disturb the pending reply`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val callback = object : KeyboardInteractiveCallback {
+                override suspend fun onInfoRequest(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    respond: suspend (responses: List<String>) -> Unit,
+                ) = error("No challenge expected")
+            }
+            val first = async(dispatcher) { connection.authenticateKeyboardInteractive("user", callback) }
+            withTimeout(5_000) { server.awaitUserauthRequest() }
+            val overlapping = withTimeout(5_000) { connection.authenticateKeyboardInteractive("user", callback) }
+            assertIs<AuthResult.Error>(overlapping)
+
+            server.sendUserauthFailure(setOf("password"), partialSuccess = false)
+            assertEquals(AuthResult.Failure(setOf("password")), withTimeout(5_000) { first.await() })
+        }
+    }
+
+    @Test
+    fun `excess keyboard interactive challenges stop a suspended prompt and disconnect`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val started = CompletableDeferred<Unit>()
+            var promptsHandled = 0
+            val callback = object : KeyboardInteractiveCallback {
+                override suspend fun onInfoRequest(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    respond: suspend (responses: List<String>) -> Unit,
+                ) {
+                    promptsHandled++
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val auth = backgroundScope.async(dispatcher) { connection.authenticateKeyboardInteractive("user", callback) }
+            withTimeout(5_000) { server.awaitUserauthRequest() }
+            server.sendUserauthInfoRequest("login", "instruction", listOf("first" to false))
+            withTimeout(5_000) { started.await() }
+
+            // The peer has not received a response. Only one additional request can queue.
+            server.sendUserauthInfoRequest("login", "instruction", listOf("queued" to false))
+            runCurrent()
+            assertFalse(auth.isCompleted)
+            server.sendUserauthInfoRequest("login", "instruction", listOf("excess" to false))
+            assertIs<AuthResult.Error>(withTimeout(5_000) { auth.await() })
+            assertEquals(1, promptsHandled)
+            assertFalse(connection.connectionScope.isActive)
+        }
+    }
+
+    @Test
+    fun `direct keyboard interactive authentication contains reply write failure`() = runTest {
+        var fail = false
+        connectedFixture(wrapTransport = { delegate ->
+            object : Transport by delegate {
+                override suspend fun write(data: ByteArray) {
+                    if (fail) throw IOException("reply write failed")
+                    delegate.write(data)
+                }
+            }
+        }) { connection, server, dispatcher ->
+            val callback = object : KeyboardInteractiveCallback {
+                override suspend fun onInfoRequest(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    respond: suspend (responses: List<String>) -> Unit,
+                ) {
+                    assertEquals("login", name)
+                    assertEquals("challenge", prompts.single().text)
+                    fail = true
+                    respond(listOf("answer"))
+                }
+            }
+
+            val auth = backgroundScope.async(dispatcher) { connection.authenticateKeyboardInteractive("user", callback) }
+            val request = withTimeout(5_000) { server.awaitUserauthRequest() }
+            assertEquals("keyboard-interactive", request.methodName().value())
+
+            server.sendUserauthInfoRequest("login", "instruction", listOf("challenge" to false))
+
+            val result = assertIs<AuthResult.Error>(withTimeout(5_000) { auth.await() })
+            assertEquals("reply write failed", result.cause?.message)
+            runCurrent()
+            assertFalse(connection.connectionScope.isActive)
+        }
+    }
+
+    @Test
+    fun `direct keyboard interactive authentication contains callback failure`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val callback = object : KeyboardInteractiveCallback {
+                override suspend fun onInfoRequest(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    respond: suspend (responses: List<String>) -> Unit,
+                ) {
+                    assertEquals("login", name)
+                    assertEquals("challenge", prompts.single().text)
+                    error("prompt callback failed")
+                }
+            }
+
+            val auth = backgroundScope.async(dispatcher) { connection.authenticateKeyboardInteractive("user", callback) }
+            val request = withTimeout(5_000) { server.awaitUserauthRequest() }
+            assertEquals("keyboard-interactive", request.methodName().value())
+
+            server.sendUserauthInfoRequest("login", "instruction", listOf("challenge" to false))
+
+            val result = assertIs<AuthResult.Error>(withTimeout(5_000) { auth.await() })
+            assertEquals("prompt callback failed", result.cause?.message)
+            runCurrent()
+            assertFalse(connection.connectionScope.isActive)
+        }
+    }
+
+    @Test
+    fun `cancelling direct keyboard interactive authentication releases a suspended prompt`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val started = CompletableDeferred<Unit>()
+            var released = false
+            val callback = object : KeyboardInteractiveCallback {
+                override suspend fun onInfoRequest(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    respond: suspend (responses: List<String>) -> Unit,
+                ) {
+                    started.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        released = true
+                    }
+                }
+            }
+
+            val auth = backgroundScope.async(dispatcher) { connection.authenticateKeyboardInteractive("user", callback) }
+            withTimeout(5_000) { server.awaitUserauthRequest() }
+            server.sendUserauthInfoRequest("login", "instruction", listOf("challenge" to false))
+            withTimeout(5_000) { started.await() }
+
+            withTimeout(5_000) { auth.cancelAndJoin() }
+            assertTrue(released)
+            // The outstanding wire reply still belongs to the cancelled attempt.
+            server.sendUserauthFailure(setOf("password"), partialSuccess = false)
+            runCurrent()
+            val retry = async(dispatcher) { connection.authenticatePassword("user", "password") }
+            assertEquals("password", withTimeout(5_000) { server.awaitUserauthRequest() }.methodName().value())
+            server.sendUserauthSuccess()
+            assertEquals(AuthResult.Success, withTimeout(5_000) { retry.await() })
         }
     }
 
@@ -382,6 +587,118 @@ class SshConnectionFlowTest {
             server.sendUserauthFailure(setOf("password"), partialSuccess = false)
 
             assertIs<AuthResult.Failure>(withTimeout(5_000) { auth.await() })
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `strategy falls back to password after keyboard interactive rejection without a challenge`(sendBanner: Boolean) = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val methods = setOf("publickey", "password", "keyboard-interactive")
+            val banners = mutableListOf<String>()
+            var passwordRequests = 0
+            val handler = object : EmptyAuthHandler() {
+                override suspend fun onBanner(message: String) {
+                    banners.add(message)
+                }
+
+                override suspend fun onPasswordNeeded(): String {
+                    passwordRequests++
+                    return "secret"
+                }
+            }
+
+            val auth = async(dispatcher) { connection.authenticate("user", handler) }
+            withTimeout(5_000) {
+                assertEquals("none", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthFailure(methods, partialSuccess = false)
+                assertEquals("keyboard-interactive", server.awaitUserauthRequest().methodName().value())
+                if (sendBanner) server.sendUserauthBanner("welcome")
+                server.sendUserauthFailure(methods, partialSuccess = false)
+                runCurrent()
+                assertEquals(1, passwordRequests)
+                assertEquals("password", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthSuccess()
+                assertEquals(AuthResult.Success, auth.await())
+                assertEquals(if (sendBanner) listOf("welcome") else emptyList(), banners)
+            }
+        }
+    }
+
+    @Test
+    fun `strategy respects password withdrawal after immediate interactive rejection`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val handler = object : EmptyAuthHandler() {
+                override suspend fun onPasswordNeeded(): String = error("Password no longer offered")
+            }
+            val auth = async(dispatcher) { connection.authenticate("user", handler) }
+            withTimeout(5_000) {
+                assertEquals("none", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthFailure(setOf("keyboard-interactive", "password"), partialSuccess = false)
+                assertEquals("keyboard-interactive", server.awaitUserauthRequest().methodName().value())
+                val remaining = setOf("keyboard-interactive")
+                server.sendUserauthFailure(remaining, partialSuccess = false)
+                assertEquals(AuthResult.Failure(remaining), auth.await())
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `strategy does not request a second password after a rejected or cancelled challenge`(cancel: Boolean) = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val methods = setOf("keyboard-interactive", "password")
+            val challenged = CompletableDeferred<Unit>()
+            val handler = object : EmptyAuthHandler() {
+                override suspend fun onKeyboardInteractivePrompt(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                ): List<String>? {
+                    challenged.complete(Unit)
+                    return if (cancel) null else listOf("incorrect")
+                }
+
+                override suspend fun onPasswordNeeded(): String = error("Duplicate password prompt")
+            }
+
+            val auth = async(dispatcher) { connection.authenticate("user", handler) }
+            withTimeout(5_000) {
+                assertEquals("none", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthFailure(methods, partialSuccess = false)
+                assertEquals("keyboard-interactive", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthInfoRequest("login", "", listOf("Password" to false))
+                challenged.await()
+                if (!cancel) server.sendUserauthFailure(methods, partialSuccess = false)
+                assertEquals(AuthResult.Failure(methods), auth.await())
+            }
+        }
+    }
+
+    @Test
+    fun `strategy permits password as a separate factor after an interactive challenge`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            val handler = object : EmptyAuthHandler() {
+                override suspend fun onKeyboardInteractivePrompt(
+                    name: String,
+                    instruction: String,
+                    prompts: List<KeyboardInteractiveCallback.Prompt>,
+                ) = listOf("123456")
+
+                override suspend fun onPasswordNeeded() = "secret"
+            }
+            val auth = async(dispatcher) { connection.authenticate("user", handler) }
+            withTimeout(5_000) {
+                assertEquals("none", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthFailure(setOf("keyboard-interactive"), partialSuccess = false)
+                assertEquals("keyboard-interactive", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthInfoRequest("login", "", listOf("OTP" to false))
+                runCurrent()
+                server.sendUserauthFailure(setOf("password"), partialSuccess = true)
+                assertEquals("password", server.awaitUserauthRequest().methodName().value())
+                server.sendUserauthSuccess()
+                assertEquals(AuthResult.Success, auth.await())
+            }
         }
     }
 
@@ -468,6 +785,40 @@ class SshConnectionFlowTest {
     }
 
     @Test
+    // MangoSSH: forwarding is requested by the application, never implicitly by an installed provider.
+    fun `agent forwarding is requested only on demand`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            connection.enableAgentForwarding(
+                object : AgentProvider {
+                    override suspend fun getIdentities() = AgentResult.Success(emptyList<AgentIdentity>())
+                    override suspend fun signData(context: AgentSigningContext) = AgentResult.Success(null)
+                },
+            )
+            val session = openSession(connection, server, dispatcher, remoteChannelNumber = 200)
+            val requested = async(dispatcher) { session.requestAgentForwarding() }
+            val forwarding = withTimeout(5_000) { server.awaitChannelRequest() }
+            assertEquals("auth-agent-req@openssh.com", forwarding.requestType().value())
+            assertEquals(200L, forwarding.recipientChannel())
+            assertEquals(1, forwarding.wantReply())
+            assertIs<ChannelRequestAuthAgentReqOpenssh>(forwarding.requestSpecificFields())
+            assertTrue(forwarding._io().isEof)
+            server.sendChannelSuccess(session.localChannelNumber)
+            assertTrue(withTimeout(5_000) { requested.await() })
+
+            val pty = async(dispatcher) { session.requestPty() }
+            assertEquals("pty-req", withTimeout(5_000) { server.awaitChannelRequest() }.requestType().value())
+            server.sendChannelSuccess(session.localChannelNumber)
+            assertTrue(withTimeout(5_000) { pty.await() })
+
+            val shell = async(dispatcher) { session.requestShell() }
+            assertEquals("shell", withTimeout(5_000) { server.awaitChannelRequest() }.requestType().value())
+            server.sendChannelSuccess(session.localChannelNumber)
+            assertTrue(withTimeout(5_000) { shell.await() })
+        }
+    }
+
+    @Test
     fun `session channel open returns null on open failure`() = runTest {
         connectedFixture { connection, server, dispatcher ->
             authenticate(connection, server, dispatcher)
@@ -516,6 +867,13 @@ class SshConnectionFlowTest {
 
             closing.close()
             // In flight before the server sees our CLOSE (RFC 4254 5.3).
+            server.sendUnknownChannelRequest(closing.localChannelNumber, "keepalive@openssh.com", wantReply = true)
+            server.sendChannelExitStatus(closing.localChannelNumber, 42, wantReply = true)
+            server.sendUnknownChannelRequest(other.localChannelNumber, "keepalive@openssh.com", wantReply = true)
+            assertEquals(
+                SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE to other.remoteChannelNumber.toLong(),
+                withTimeout(5_000) { server.awaitChannelReply() },
+            )
             server.sendChannelData(closing.localChannelNumber, byteArrayOf(1, 2, 3))
             server.sendChannelExtendedData(closing.localChannelNumber, 1, byteArrayOf(4))
             server.sendChannelData(other.localChannelNumber, byteArrayOf(5, 6))
@@ -716,6 +1074,11 @@ class SshConnectionFlowTest {
             server.sendChannelOpenConfirmation(openRequest.senderChannel().toInt(), senderChannel = 200)
             val channel = assertNotNull(withTimeout(5_000) { open.await() })
 
+            server.sendUnknownChannelRequest(channel.localChannelNumber, "keepalive@openssh.com", wantReply = true)
+            assertEquals(
+                SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE to 200L,
+                withTimeout(5_000) { server.awaitChannelReply() },
+            )
             server.sendChannelData(channel.localChannelNumber, byteArrayOf(9, 8))
             assertContentEquals(byteArrayOf(9, 8), withTimeout(5_000) { channel.incomingData.receive() })
 
@@ -783,6 +1146,11 @@ class SshConnectionFlowTest {
             assertEquals(78, confirmation.recipientChannel().toInt())
 
             val agentLocalChannel = confirmation.senderChannel().toInt()
+            server.sendUnknownChannelRequest(agentLocalChannel, "keepalive@openssh.com", wantReply = true)
+            assertEquals(
+                SshEnums.MessageType.SSH_MSG_CHANNEL_FAILURE to 78L,
+                withTimeout(5_000) { server.awaitChannelReply() },
+            )
             server.sendChannelData(agentLocalChannel, ByteBuffer.allocate(5).putInt(1).put(11).array())
             server.sendChannelWindowAdjust(agentLocalChannel, 1024)
             server.sendChannelEof(agentLocalChannel)
@@ -862,6 +1230,47 @@ class SshConnectionFlowTest {
             assertNull(withTimeout(5_000) { rejected.await() })
 
             connection.sendCancelTcpipForward("127.0.0.1", 2022)
+        }
+    }
+
+    @Test
+    fun `session open queued behind server disconnect is declined`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            server.sendDisconnect("finished")
+            withTimeout(5_000) { connection.disconnectedFlow.first() }
+
+            assertFailsWith<TransportException> { withTimeout(5_000) { connection.openSessionChannel() } }
+        }
+    }
+
+    @Test
+    fun `direct TCP open queued behind packet loop cleanup reports transport failure`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            server.sendDisconnect("finished")
+            withTimeout(5_000) { connection.disconnectedFlow.first() }
+            runCurrent()
+
+            // Let the packet loop queue registry cleanup before submitting the open.
+            connection.connectionScope.cancel()
+            yield()
+            assertFailsWith<TransportException> { withTimeout(5_000) { connection.openDirectTcpipChannel("localhost", 80, "127.0.0.1", 1234) } }
+        }
+    }
+
+    @Test
+    fun `session open queued behind packet loop cleanup is declined`() = runTest {
+        connectedFixture { connection, server, dispatcher ->
+            authenticate(connection, server, dispatcher)
+            server.sendDisconnect("finished")
+            withTimeout(5_000) { connection.disconnectedFlow.first() }
+            runCurrent()
+
+            // Let the packet loop queue registry cleanup before submitting the open.
+            connection.connectionScope.cancel()
+            yield()
+            assertFailsWith<TransportException> { withTimeout(5_000) { connection.openSessionChannel() } }
         }
     }
 

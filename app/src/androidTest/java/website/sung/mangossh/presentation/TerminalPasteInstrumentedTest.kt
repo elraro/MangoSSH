@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +24,7 @@ import org.junit.Test
 import website.sung.mangossh.domain.ConnectionProtocol
 import website.sung.mangossh.domain.TerminalAppearance
 import website.sung.mangossh.domain.TerminalBehavior
+import website.sung.mangossh.domain.TerminalPasteConfirmationMode
 import website.sung.mangossh.domain.TerminalShortcutConfig
 import website.sung.mangossh.session.ServerResourceState
 import website.sung.mangossh.session.TerminalClipboardCopy
@@ -36,6 +38,7 @@ class TerminalPasteInstrumentedTest {
     private val clipboard = TestClipboard("first\nsecond")
     private var activeSession by mutableStateOf("synthetic-1")
     private var generation by mutableStateOf(0L)
+    private var confirmationMode by mutableStateOf(TerminalPasteConfirmationMode.DEFAULT)
 
     @Test fun cancellingSendsNothingAndConfirmationSendsOnlyThePreviewedSnapshot() {
         mount()
@@ -69,6 +72,39 @@ class TerminalPasteInstrumentedTest {
         awaitSent("\u001b[200~single line\u001b[201~")
     }
 
+    @Test fun aModeChangeAppliesToTheNextPasteInTheSameTerminal() {
+        mount()
+        compose.runOnIdle {
+            confirmationMode = TerminalPasteConfirmationMode.ALWAYS
+            clipboard.text = "single line"
+        }
+        paste()
+        compose.onNodeWithTag("terminal_paste_preview").assertTextEquals("single line")
+        compose.onNodeWithTag("terminal_paste_cancel").performClick()
+        assertEquals("", sent.toString())
+
+        compose.runOnIdle {
+            confirmationMode = TerminalPasteConfirmationMode.NEVER
+            clipboard.text = "first\nsecond"
+        }
+        paste()
+        compose.onNodeWithTag("terminal_paste_confirmation").assertDoesNotExist()
+        awaitSent("\u001b[200~first\nsecond\u001b[201~")
+    }
+
+    @Test fun neverConfirmStillBlocksControlCharacters() {
+        mount()
+        compose.runOnIdle {
+            confirmationMode = TerminalPasteConfirmationMode.NEVER
+            clipboard.text = "text\u001b[201~"
+        }
+        paste()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("terminal_paste_blocked").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("terminal_paste_blocked").assertExists()
+        compose.onNodeWithTag("terminal_paste_confirmation").assertDoesNotExist()
+        assertEquals("", sent.toString())
+    }
+
     private fun mount() {
         compose.setContent {
             val id = activeSession
@@ -95,7 +131,7 @@ class TerminalPasteInstrumentedTest {
                     ),
                     terminalEmulator = emulator,
                     appearance = TerminalAppearance(),
-                    behavior = TerminalBehavior(),
+                    behavior = TerminalBehavior(pasteConfirmationMode = confirmationMode),
                     shortcutConfig = TerminalShortcutConfig.defaults(),
                     clipboardCopies = remember { MutableSharedFlow<TerminalClipboardCopy>() },
                     pasteGeneration = { generation.takeIf { id == activeSession } },

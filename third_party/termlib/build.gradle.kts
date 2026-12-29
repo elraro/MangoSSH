@@ -15,7 +15,11 @@ android {
     ndkVersion = nativeConfig["ndk"].toString()
     nativeNdk.agpPath()?.let { ndkPath = it }
     namespace = "org.connectbot.terminal"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         minSdk = (nativeConfig["androidApi"] as Number).toInt()
@@ -57,6 +61,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.runtime)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.lifecycle.runtime.compose)

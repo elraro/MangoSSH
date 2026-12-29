@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -375,6 +376,8 @@ class SshClient private constructor(
             conn.authenticatePublicKey(username, key, certificate).also {
                 if (it is AuthResult.Success) authenticated = true
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AuthResult.Error(e.message ?: "Certificate authentication error", e)
         }
@@ -430,8 +433,9 @@ class SshClient private constructor(
     /**
      * Enable SSH agent forwarding with the provided agent.
      *
-     * Must be called before opening sessions. When agent forwarding is enabled,
-     * remote servers can request signatures from your agent provider.
+     * Call after each successful [connect] and before [openSession]. Each session opened
+     * this way requests forwarding so the server can use your agent provider.
+     * Servers may decline forwarding. [openSftp] does not send a forwarding request.
      *
      * @param provider Agent implementation that handles signing requests
      */
@@ -473,6 +477,10 @@ class SshClient private constructor(
      */
     val connectionInfo: ConnectionInfo?
         get() = connection?.connectionInfo
+
+    /** Time of the most recent completed rekey in Unix epoch milliseconds, or null if unavailable. */
+    val lastRekeyAtEpochMillis: Long?
+        get() = connection?.lastRekeyAtEpochMillis
 
     /** Actual connected network peer; null for jump-host channels and disconnected clients. */
     val remoteAddress: java.net.InetSocketAddress?
@@ -808,6 +816,7 @@ class SshClient private constructor(
 
         disconnectForwardJob?.cancel()
         disconnectForwardJob = null
+        forwardingScope.coroutineContext[Job]?.cancelChildren()
 
         connection?.close()
         connection = null

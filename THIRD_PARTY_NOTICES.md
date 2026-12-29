@@ -2,18 +2,19 @@
 
 ## cbssh
 
-[cbssh 0.6.4](https://github.com/connectbot/cbssh/tree/v0.6.4), commit
-`1a84dc6db2167827defc56f3cadad31f87564acc`, is vendored as source under
+[cbssh 0.6.16](https://github.com/connectbot/cbssh/tree/v0.6.16), commit
+`aeb886b11efdb5b93735ace93338e88152abc12d`, is vendored as source under
 `third_party/cbssh`. Its protocol codecs are generated from the pinned Kaitai
 definitions during the JDK 17 build. Source archive SHA-256, import mapping and
-local patches are recorded in `third_party/cbssh/README.md`.
+local modifications are recorded in `third_party/cbssh/README.md` and
+`third_party/cbssh/upstream.json`.
 
 The Apache License, Version 2.0 is retained in `third_party/cbssh/LICENSE` and
 packaged as `assets/licenses/Apache-2.0-cbssh.txt`. SLF4J uses its no-output
 provider because upstream protocol diagnostics may contain sensitive data.
 
 cbssh's Poly1305 and SNTRUP761 implementations are extracted from Bouncy
-Castle 1.86 (`bcprov-jdk18on`), © The Legion of the Bouncy Castle Inc., under
+Castle 1.87 (`bcprov-jdk18on`), © The Legion of the Bouncy Castle Inc., under
 the MIT License, packaged as `assets/licenses/MIT-BouncyCastle.txt`.
 
 ## OkHttp and Okio
@@ -52,16 +53,16 @@ recipe provenance, GPL text and this notice.
 ## ConnectBot terminal library
 
 MangoSSH's terminal rendering is [ConnectBot termlib
-0.3.14](https://github.com/connectbot/termlib), vendored as Kotlin source at
+0.3.15](https://github.com/connectbot/termlib), vendored as source at
 `third_party/termlib`, pinned to upstream commit
-`56934dd1369dc5d3e1f842b384df989c3c642a12`.
+`7a50d641ec92ef164645af1f4e39d0bf1a86b480`.
 
 - License: Apache License, Version 2.0.
 - License text: `third_party/termlib/LICENSE` and the copy included in every
   APK at `assets/licenses/Apache-2.0-ConnectBot-Terminal.txt`.
 - Native artifact: `libjni_cb_term.so` is built from the JNI and libvterm source
-  imported from the same commit. Import mapping and ordered patches are in
-  `third_party/termlib/native-import.json`.
+  imported from the same commit. Import mapping, ordered native patches, and
+  tracked Kotlin overlay files are recorded in `third_party/termlib/upstream.json`.
 - libvterm is MIT licensed; its license is preserved in the imported source and
   packaged as `assets/licenses/MIT-libvterm.txt`.
 - Local modifications are documented in `third_party/termlib/README.md` and
@@ -72,16 +73,17 @@ MangoSSH's terminal rendering is [ConnectBot termlib
 ## Tailscale tsnet
 
 MangoSSH builds an outbound-only gomobile bridge against
-[`tailscale.com` v1.104.4](https://github.com/tailscale/tailscale/tree/v1.104.4).
-Tailscale is distributed under the BSD 3-Clause license. The packages linked
-into the bridge are committed as vendored Go source so F-Droid can rebuild the
-AAR without network access.
+[`tailscale.com` v1.106.7](https://github.com/tailscale/tailscale/tree/v1.106.7).
+Tailscale is distributed under the BSD 3-Clause license. Exact module versions
+and cryptographic `h1:` checksums are locked in `native/tsnetbridge/go.mod` and
+`native/tsnetbridge/go.sum`, pre-fetched into an offline `GOMODCACHE` by
+`tools/fetch-tsnet-deps.sh`, and materialized offline with `go mod vendor`
+during the build.
 
-- Exact module checksums are recorded in `native/tsnetbridge/go.sum`, and the
-  matching source is under `native/tsnetbridge/vendor`.
-- `tools/patches/tailscale-v1.104.4-tsnet-no-logtail.patch` disables creation
-  and upload of tsnet's raw logtail buffer; the build fails if the patch no
-  longer applies exactly.
+- `tools/patches/tailscale-tsnet-no-logtail.patch` disables creation
+  and upload of tsnet's raw logtail buffer, routes loopback SOCKS5 dials
+  through `tsnet.Server.Dial`, and exposes the Android network-refresh hook;
+  the build fails if upstream SHA-256 checks or zero-fuzz patching do not match.
 - The bridge is built with `ts_omit_netlog`, so upstream's logtail-backed
   network flow logger is never linked into the binary.
 - `tools/generate-tsnet-notices.py` derives notices from the Go packages
@@ -89,7 +91,8 @@ AAR without network access.
 - Every generated AAR and APK contains the Tailscale BSD license at
   `assets/licenses/tailscale-BSD-3-Clause.txt` and consolidated dependency
   notices at `assets/licenses/tsnet-third-party-notices.txt`.
-- The generated AAR is build output and is deliberately not committed.
+- The generated AAR and materialized Go module cache are build/preparation
+  outputs and are deliberately not committed.
 
 ## Terminal appearance assets
 

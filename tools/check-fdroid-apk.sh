@@ -46,7 +46,7 @@ resource_dump="$(mktemp)"
 trap 'rm -f -- "$dex_dump" "$resource_dump"' EXIT
 unzip -p "$APK" 'classes*.dex' > "$dex_dump"
 for forbidden_marker in \
-    'api.github.com/repos/sunging/MangoSSH/releases/latest' \
+    'api.github.com/repos/elraro/MangoSSH/releases/latest' \
     'application/vnd.android.package-archive' \
     'GitHubReleaseClient' \
     'AppUpdateFileStore' \

@@ -39,7 +39,16 @@ data class HostAgentPolicy(
     val confirmEachSignature: Boolean = false,
     /** Zero lasts this connection; a positive value requires renewal after this many seconds. */
     val authorizationSeconds: Int = 0,
-) : java.io.Serializable
+) : java.io.Serializable {
+    companion object {
+        /**
+         * Starting point whenever forwarding is newly turned on or imported: any process able to
+         * reach the forwarded socket can request signatures, so each one needs approval until the
+         * user opts out. Stored profiles keep the policy they were saved with.
+         */
+        val NEWLY_ENABLED = HostAgentPolicy(confirmEachSignature = true)
+    }
+}
 
 /** Startup modes are mutually exclusive with a saved startup snippet. */
 enum class WorkspaceMode { DISABLED, CREATE, ATTACH, CREATE_OR_ATTACH }

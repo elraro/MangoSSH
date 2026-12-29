@@ -95,8 +95,10 @@ class CustomChoiceInstrumentedTest {
                         onSetScrollbackLines = { behavior = behavior.copy(scrollbackLines = it) },
                         onSetBoldAsBright = {},
                         onSetAutoDetectUrls = {},
+                        onSetAllowRemoteClipboard = {},
                         onSetKeepScreenOn = {},
                         onSetMaxPinchZoomScale = { behavior = behavior.copy(maxPinchZoomScale = it) },
+                        onSetPasteConfirmationMode = {},
                     ),
                 )
             }

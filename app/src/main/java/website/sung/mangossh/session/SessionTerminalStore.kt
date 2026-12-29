@@ -31,6 +31,7 @@ internal class SessionTerminalStore(
      * session started while the app is backgrounded does not run at frame
      * cadence for a screen nobody is looking at.
      */
+    private val stateLock = Any()
     @Volatile
     private var displayActive = true
     @Volatile private var visibleSessionId: String? = null
@@ -60,7 +61,10 @@ internal class SessionTerminalStore(
             onKeyboardInput = { bytes -> onKeyboardInput(sessionId, bytes) },
             onResize = { dimensions -> onResize(sessionId, dimensions.columns, dimensions.rows) },
             onClipboardCopy = { selected ->
-                _clipboardCopies.tryEmit(TerminalClipboardCopy(sessionId = sessionId, text = selected))
+                // Read per request so turning it off also covers sessions that are already open.
+                if (behaviorProvider().allowRemoteClipboard) {
+                    _clipboardCopies.tryEmit(TerminalClipboardCopy(sessionId = sessionId, text = selected))
+                }
             },
             autoDetectUrls = behavior.autoDetectUrls,
             boldAsBright = behavior.boldAsBright,
@@ -71,10 +75,12 @@ internal class SessionTerminalStore(
             defaultForeground = scheme.defaultForegroundArgb,
             defaultBackground = scheme.defaultBackgroundArgb,
         )
-        check(emulators.putIfAbsent(sessionId, emulator) == null) {
-            "A terminal emulator already exists for this session."
+        synchronized(stateLock) {
+            check(emulators.putIfAbsent(sessionId, emulator) == null) {
+                "A terminal emulator already exists for this session."
+            }
+            emulator.setDisplayActive(displayActive && visibleSessionId == sessionId)
         }
-        emulator.setDisplayActive(displayActive && visibleSessionId == sessionId)
     }
 
     /**
@@ -83,14 +89,18 @@ internal class SessionTerminalStore(
      * cadence; returning to active forces one repaint per emulator.
      */
     fun setDisplayActive(active: Boolean) {
-        displayActive = active
-        emulators.forEach { (id, emulator) -> emulator.setDisplayActive(active && id == visibleSessionId) }
+        synchronized(stateLock) {
+            displayActive = active
+            emulators.forEach { (id, emulator) -> emulator.setDisplayActive(active && id == visibleSessionId) }
+        }
     }
 
     /** Only the actually visible terminal renders frames; hidden transports still parse output. */
     fun setVisibleSession(sessionId: String?) {
-        visibleSessionId = sessionId
-        emulators.forEach { (id, emulator) -> emulator.setDisplayActive(displayActive && id == sessionId) }
+        synchronized(stateLock) {
+            visibleSessionId = sessionId
+            emulators.forEach { (id, emulator) -> emulator.setDisplayActive(displayActive && id == sessionId) }
+        }
     }
 
     /** Returns the live emulator for a visible session, if it has not ended. */
@@ -120,7 +130,7 @@ internal class SessionTerminalStore(
      * for the life of the process.
      */
     fun remove(sessionId: String) {
-        emulators.remove(sessionId)?.close()
+        synchronized(stateLock) { emulators.remove(sessionId) }?.close()
     }
 
     private companion object {

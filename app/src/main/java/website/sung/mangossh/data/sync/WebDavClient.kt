@@ -3,6 +3,7 @@ package website.sung.mangossh.data.sync
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,10 +30,11 @@ internal interface BackupRemoteTransport {
     fun download(config: WebDavConfig): RemoteBackup?
     fun history(config: WebDavConfig): List<BackupHistoryEntry>
     fun readHistory(config: WebDavConfig, id: String): RemoteBackup
-    fun archive(config: WebDavConfig, backup: RemoteBackup)
+    fun archive(config: WebDavConfig, backup: RemoteBackup): String
     fun publish(config: WebDavConfig, bytes: ByteArray, etag: String?)
     fun verifyConditionalWrites(config: WebDavConfig)
-    fun prune(config: WebDavConfig)
+    /** Freeze eligible history objects before the head PUT. Invoke the returned cleanup only after success. */
+    fun preparePrune(config: WebDavConfig, protectedId: String? = null): () -> Unit
 }
 
 /** Bounded HTTPS WebDAV transport. Credentials and response bodies are never logged. */
@@ -43,7 +45,7 @@ internal class WebDavClient(
         .retryOnConnectionFailure(false).build(),
     private val allowHttpForTests: Boolean = false,
 ) : BackupRemoteTransport {
-    fun validate(config: WebDavConfig) { url(config) }
+    fun validate(config: WebDavConfig) { buildUrl(config, allowHttpForTests) }
 
     override fun download(config: WebDavConfig): RemoteBackup? = get(config, url(config))
 
@@ -65,13 +67,14 @@ internal class WebDavClient(
     }
 
     /** Archive first; failed preservation must never lead to a head overwrite. */
-    override fun archive(config: WebDavConfig, backup: RemoteBackup) {
+    override fun archive(config: WebDavConfig, backup: RemoteBackup): String {
         val directory = historyUrl(config)
         request(config, directory, "MKCOL").use {
             if (it.code !in listOf(201, 405)) throw BackupException(BackupFailure.UNSAFE_SERVER)
         }
         val name = "mssh-${System.currentTimeMillis()}-${UUID.randomUUID()}.mssh"
         put(config, directory.newBuilder().addPathSegment(name).build(), backup.bytes, null)
+        return name
     }
 
     override fun publish(config: WebDavConfig, bytes: ByteArray, etag: String?) = put(config, url(config), bytes, etag)
@@ -96,11 +99,21 @@ internal class WebDavClient(
         }
     }
 
-    /** Only recognized immutable history files in this exact target directory may be deleted. */
-    override fun prune(config: WebDavConfig) {
-        history(config).drop(10).forEach { entry ->
-            request(config, historyUrl(config).newBuilder().addPathSegment(entry.id).build(), "DELETE").use {
-                if (!it.isSuccessful && it.code != 404) throw BackupException(BackupFailure.PARTIAL)
+    /**
+     * Reserve one of the ten slots for the previous head regardless of clock skew. A later writer
+     * may archive our new head immediately after publication, so never list again during deletion.
+     */
+    override fun preparePrune(config: WebDavConfig, protectedId: String?): () -> Unit {
+        val entries = history(config)
+        // A stale directory listing cannot yet establish which versions are safe to remove.
+        if (protectedId != null && entries.none { it.id == protectedId }) return {}
+        val remaining = if (protectedId == null) 10 else 9
+        val obsolete = entries.filterNot { it.id == protectedId }.drop(remaining)
+        return {
+            obsolete.forEach { entry ->
+                request(config, historyUrl(config).newBuilder().addPathSegment(entry.id).build(), "DELETE").use {
+                    if (!it.isSuccessful && it.code != 404) throw BackupException(BackupFailure.PARTIAL)
+                }
             }
         }
     }
@@ -134,13 +147,7 @@ internal class WebDavClient(
         return try { client.newCall(request.build()).execute() } catch (_: java.io.IOException) { throw WebDavTransportException() }
     }
 
-    private fun url(config: WebDavConfig): HttpUrl {
-        val base = config.endpoint.trim().trimEnd('/').toHttpUrl()
-        require((base.isHttps || allowHttpForTests) && base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null)
-        val segments = config.remoteFileName.split('/')
-        require(segments.isNotEmpty() && segments.all { it.isNotBlank() && it != "." && it != ".." && it.none { c -> c == '\\' || c == '?' || c == '#' || c == '%' || c.isISOControl() } })
-        return base.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
-    }
+    private fun url(config: WebDavConfig): HttpUrl = buildUrl(config, allowHttpForTests)
 
     private fun historyUrl(config: WebDavConfig): HttpUrl {
         val current = url(config)
@@ -186,6 +193,24 @@ internal class WebDavClient(
 
     companion object {
         private val HISTORY_NAME = Regex("mssh-[0-9]{1,17}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.mssh")
+        fun validateConfig(config: WebDavConfig) { buildUrl(config, allowHttpForTests = false) }
+
+        /** Basic credentials may follow directory changes within the same HTTPS origin and account. */
+        fun sameAccount(endpoint: String, username: String, savedEndpoint: String, savedUsername: String): Boolean {
+            if (username != savedUsername) return false
+            val target = endpoint.trim().toHttpUrlOrNull() ?: return false
+            val saved = savedEndpoint.trim().toHttpUrlOrNull() ?: return false
+            return target.isHttps && saved.isHttps && target.host == saved.host && target.port == saved.port
+        }
+
+        private fun buildUrl(config: WebDavConfig, allowHttpForTests: Boolean): HttpUrl {
+            val base = config.endpoint.trim().trimEnd('/').toHttpUrl()
+            require((base.isHttps || allowHttpForTests) && base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null)
+            require(config.username.isNotBlank())
+            val segments = config.remoteFileName.split('/')
+            require(segments.isNotEmpty() && segments.all { it.isNotBlank() && it != "." && it != ".." && it.none { c -> c == '\\' || c == '?' || c == '#' || c == '%' || c.isISOControl() } })
+            return base.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
+        }
         fun strongEtag(value: String?): Boolean = value != null && value.length >= 2 && value.startsWith('"') && value.endsWith('"') && value.none { it.isISOControl() }
         fun readLimited(input: java.io.InputStream, limit: Int = PortableVaultCodec.MAX_FILE_BYTES): ByteArray {
             return website.sung.mangossh.data.vault.BackupLimits.readLimited(input, limit)

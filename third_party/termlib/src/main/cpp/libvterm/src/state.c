@@ -73,6 +73,7 @@ static VTermState *vterm_state_new(VTerm *vt)
 
   state->callbacks = NULL;
   state->cbdata    = NULL;
+  state->callbacks_has_premove = false;
 
   state->selection.callbacks = NULL;
   state->selection.user      = NULL;
@@ -115,6 +116,11 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightwar
   if(!downward && !rightward)
     return;
 
+  /* Resizing can leave a scroll region outside the new screen. Never pass
+   * an inverted rectangle through the size and movement calculations. */
+  if(rect.end_row <= rect.start_row || rect.end_col <= rect.start_col)
+    return;
+
   int rows = rect.end_row - rect.start_row;
   if(downward > rows)
     downward = rows;
@@ -126,6 +132,33 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightwar
     rightward = cols;
   else if(rightward < -cols)
     rightward = -cols;
+
+  if(state->callbacks_has_premove && state->callbacks && state->callbacks->premove) {
+    // TODO: technically this logic is wrong if both downward != 0 and rightward != 0
+
+    /* Work out what subsection of the destination area is about to be destroyed */
+    if(downward > 0)
+      /* about to destroy the top */
+      (*state->callbacks->premove)((VTermRect){
+          .start_row = rect.start_row, .end_row = rect.start_row + downward,
+          .start_col = rect.start_col, .end_col = rect.end_col}, state->cbdata);
+    else if(downward < 0)
+      /* about to destroy the bottom */
+      (*state->callbacks->premove)((VTermRect){
+          .start_row = rect.end_row + downward, .end_row = rect.end_row,
+          .start_col = rect.start_col,          .end_col = rect.end_col}, state->cbdata);
+
+    if(rightward > 0)
+      /* about to destroy the left */
+      (*state->callbacks->premove)((VTermRect){
+          .start_row = rect.start_row, .end_row = rect.end_row,
+          .start_col = rect.start_col, .end_col = rect.start_col + rightward}, state->cbdata);
+    else if(rightward < 0)
+      /* about to destroy the right */
+      (*state->callbacks->premove)((VTermRect){
+          .start_row = rect.start_row,           .end_row = rect.end_row,
+          .start_col = rect.end_col + rightward, .end_col = rect.end_col}, state->cbdata);
+  }
 
   // Update lineinfo if full line
   if(rect.start_col == 0 && rect.end_col == state->cols && rightward == 0) {
@@ -357,6 +390,9 @@ static int on_text(const char bytes[], size_t len, void *user)
       }
       state->at_phantom = 0;
       rowwidth = THISROWWIDTH(state);
+      /* Without autowrap the cursor can be past the end of a double-width line. */
+      if(state->pos.col >= rowwidth)
+        state->pos.col = rowwidth - 1;
       if(width > rowwidth - state->pos.col)
         width = rowwidth - state->pos.col;
     }
@@ -551,6 +587,11 @@ static void savecursor(VTermState *state, int save)
     VTermPos oldpos = state->pos;
 
     state->pos = state->saved.pos;
+    /* The terminal may have shrunk since the position was saved. */
+    if(state->pos.row >= state->rows)
+      state->pos.row = state->rows - 1;
+    if(state->pos.col >= state->cols)
+      state->pos.col = state->cols - 1;
 
     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, state->saved.mode.cursor_visible);
     settermprop_bool(state, VTERM_PROP_CURSORBLINK,   state->saved.mode.cursor_blink);
@@ -1074,6 +1115,9 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x48: // CUP - ECMA-48 8.3.21
     row = CSI_ARG_OR(args[0], 1);
     col = argcount < 2 || CSI_ARG_IS_MISSING(args[1]) ? 1 : CSI_ARG(args[1]);
+    // keep the origin offset below from overflowing
+    UBOUND(row, CSI_ARG_COUNT_MAX);
+    UBOUND(col, CSI_ARG_COUNT_MAX);
     // zero-based
     state->pos.row = row-1;
     state->pos.col = col-1;
@@ -1264,10 +1308,15 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
   case 0x62: { // REP - ECMA-48 8.3.103
     const int row_width = THISROWWIDTH(state);
+    /* There is no preceding graphic character in a fresh terminal. */
+    if(state->combine_width < 1)
+      break;
+
     count = CSI_ARG_COUNT(args[0]);
     col = state->pos.col + count;
     UBOUND(col, row_width);
-    while (state->pos.col < col) {
+    /* A wide glyph needs all of its columns; never split it at the margin. */
+    while (state->pos.col < col && state->pos.col + state->combine_width <= row_width) {
       putglyph(state, state->combine_chars, state->combine_width, state->pos);
       state->pos.col += state->combine_width;
     }
@@ -1293,6 +1342,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
   case 0x64: // VPA - ECMA-48 8.3.158
     row = CSI_ARG_OR(args[0], 1);
+    UBOUND(row, CSI_ARG_COUNT_MAX);
     state->pos.row = row-1;
     if(state->mode.origin)
       state->pos.row += state->scrollregion_top;
@@ -1308,6 +1358,9 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x66: // HVP - ECMA-48 8.3.63
     row = CSI_ARG_OR(args[0], 1);
     col = argcount < 2 || CSI_ARG_IS_MISSING(args[1]) ? 1 : CSI_ARG(args[1]);
+    // keep the origin offset below from overflowing
+    UBOUND(row, CSI_ARG_COUNT_MAX);
+    UBOUND(col, CSI_ARG_COUNT_MAX);
     // zero-based
     state->pos.row = row-1;
     state->pos.col = col-1;
@@ -1783,6 +1836,8 @@ static void osc_selection(VTermState *state, VTermStringFragment frag)
         while(frag.len && frag.str[0] == '=')
           frag.str++, frag.len--;
 
+        /* Leftover bits would corrupt the count packed into recvpartial. */
+        x = 0;
         n = 0;
       }
       else {
@@ -1834,7 +1889,7 @@ static void osc_selection(VTermState *state, VTermStringFragment frag)
     }
 
     if(n)
-      state->tmp.selection.recvpartial = (n << 24) | x;
+      state->tmp.selection.recvpartial = ((uint32_t)n << 24) | x;
   }
 }
 
@@ -2054,6 +2109,17 @@ static int on_resize(int rows, int cols, void *user)
   if(state->scrollregion_right > -1)
     UBOUND(state->scrollregion_right, state->cols);
 
+  UBOUND(state->scrollregion_top, state->rows);
+  UBOUND(state->scrollregion_left, state->cols);
+  if(SCROLLREGION_BOTTOM(state) <= state->scrollregion_top) {
+    state->scrollregion_top = 0;
+    state->scrollregion_bottom = -1;
+  }
+  if(SCROLLREGION_RIGHT(state) <= state->scrollregion_left) {
+    state->scrollregion_left = 0;
+    state->scrollregion_right = -1;
+  }
+
   VTermStateFields fields = {
     .pos       = state->pos,
     .lineinfos = { [0] = state->lineinfos[0], [1] = state->lineinfos[1] },
@@ -2237,6 +2303,11 @@ void vterm_state_set_callbacks(VTermState *state, const VTermStateCallbacks *cal
     state->callbacks = NULL;
     state->cbdata = NULL;
   }
+}
+
+void vterm_state_callbacks_has_premove(VTermState *state)
+{
+  state->callbacks_has_premove = true;
 }
 
 void *vterm_state_get_cbdata(VTermState *state)

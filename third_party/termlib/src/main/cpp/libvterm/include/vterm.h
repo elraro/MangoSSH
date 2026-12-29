@@ -1,3 +1,4 @@
+/* Modified by MangoSSH in 2026 to preserve soft wraps across scrollback transfers. */
 #ifndef __VTERM_H__
 #define __VTERM_H__
 
@@ -397,7 +398,11 @@ void vterm_mouse_button(VTerm *vt, int button, bool pressed, VTermModifier mod);
 
 #define CSI_ARG_IS_MISSING(a) (CSI_ARG(a) == CSI_ARG_MISSING)
 #define CSI_ARG_OR(a,def)     (CSI_ARG(a) == CSI_ARG_MISSING ? (def) : CSI_ARG(a))
-#define CSI_ARG_COUNT(a)      (CSI_ARG(a) == CSI_ARG_MISSING || CSI_ARG(a) == 0 ? 1 : CSI_ARG(a))
+/* Counts are added to cursor positions, so bound them well inside an int. No
+ * screen is this large; every user clamps to the screen size afterwards. */
+#define CSI_ARG_COUNT_MAX     0xFFFF
+#define CSI_ARG_COUNT(a)      (CSI_ARG(a) == CSI_ARG_MISSING || CSI_ARG(a) == 0 ? 1 : \
+                               CSI_ARG(a) > CSI_ARG_COUNT_MAX ? CSI_ARG_COUNT_MAX : CSI_ARG(a))
 
 typedef struct {
   int (*text)(const char *bytes, size_t len, void *user);
@@ -438,6 +443,8 @@ typedef struct {
   int (*resize)(int rows, int cols, VTermStateFields *fields, void *user);
   int (*setlineinfo)(int row, const VTermLineInfo *newinfo, const VTermLineInfo *oldinfo, void *user);
   int (*sb_clear)(void *user);
+  // ABI-compat only enabled if vterm_state_callbacks_has_premove() is invoked
+  int (*premove)(VTermRect dest, void *user);
 } VTermStateCallbacks;
 
 typedef struct {
@@ -459,6 +466,8 @@ VTermState *vterm_obtain_state(VTerm *vt);
 
 void  vterm_state_set_callbacks(VTermState *state, const VTermStateCallbacks *callbacks, void *user);
 void *vterm_state_get_cbdata(VTermState *state);
+
+void vterm_state_callbacks_has_premove(VTermState *state);
 
 void  vterm_state_set_unrecognised_fallbacks(VTermState *state, const VTermStateFallbacks *fallbacks, void *user);
 void *vterm_state_get_unrecognised_fbdata(VTermState *state);
@@ -548,6 +557,8 @@ typedef struct {
   int (*scroll)(VTermRect rect, int downward, int rightward, void *user);
   int (*clear_images)(void *user);
   int (*image_resize)(int buffer, int delta, int rows, int cols, void *user);
+  /* ABI-compat this is only used if vterm_screen_callbacks_has_pushline4() is called */
+  int (*sb_pushline4)(int cols, const VTermScreenCell *cells, bool continuation, void *user);
 } VTermScreenCallbacks;
 
 /* Reserve inline image cells without recursively entering the input parser. */
@@ -557,6 +568,15 @@ VTermScreen *vterm_obtain_screen(VTerm *vt);
 
 void  vterm_screen_set_callbacks(VTermScreen *screen, const VTermScreenCallbacks *callbacks, void *user);
 void *vterm_screen_get_cbdata(VTermScreen *screen);
+
+/* During sb_pushline, describes the break *after* this specific row. The
+ * upstream sb_pushline4 continuation describes the break *before* it. */
+bool vterm_screen_sb_wraps_next(const VTermScreen *screen);
+
+/* sb_popline may return this instead of 1 to restore an outgoing soft wrap. */
+#define VTERM_SB_POP_WRAPPED 2
+
+void vterm_screen_callbacks_has_pushline4(VTermScreen *screen);
 
 void  vterm_screen_set_unrecognised_fallbacks(VTermScreen *screen, const VTermStateFallbacks *fallbacks, void *user);
 void *vterm_screen_get_unrecognised_fbdata(VTermScreen *screen);

@@ -172,4 +172,31 @@ class SessionKeepaliveSchedulerTest {
         job.cancel(); job.join(); fire!!.invoke()
         assertEquals(1, cancellations)
     }
+
+    @Test fun failedAlarmScheduleFallsBackToWait() = runBlocking {
+        var waited: Long? = null
+        val scheduler = SessionKeepaliveScheduler(
+            appForeground = MutableStateFlow(false),
+            alarm = KeepaliveAlarm { _, _ -> null },
+            foregroundWait = { waited = it },
+            now = { 0L },
+        )
+        withTimeout(1_000) { scheduler.waitForNextKeepalive(30_000) }
+        assertEquals(120_000L, waited)
+    }
+
+    @Test fun failedAlarmKeepsTheRemainingDeadlineAcrossAMillisecondBoundary() = runBlocking {
+        var now = 0L
+        var scheduled: Long? = null
+        var waited: Long? = null
+        val scheduler = SessionKeepaliveScheduler(
+            appForeground = MutableStateFlow(false),
+            alarm = KeepaliveAlarm { delay, _ -> scheduled = delay; null },
+            foregroundWait = { waited = it },
+            now = { now++ },
+        )
+        withTimeout(1_000) { scheduler.waitForNextKeepalive(30_000) }
+        assertEquals(119_999L, scheduled)
+        assertEquals(scheduled, waited)
+    }
 }

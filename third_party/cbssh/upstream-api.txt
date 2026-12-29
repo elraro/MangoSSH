@@ -276,10 +276,12 @@ package org.connectbot.sshlib {
     method @InaccessibleFromKotlin public java.lang.String getServerHostKeyAlgorithm();
     method public int hashCode();
     method @InaccessibleFromKotlin public boolean isPostQuantumSecure();
+    method @InaccessibleFromKotlin public boolean isServerHostKeyPostQuantum();
     method public java.lang.String toString();
     property public String encryptionAlgorithmC2S;
     property public String encryptionAlgorithmS2C;
     property public boolean isPostQuantumSecure;
+    property public boolean isServerHostKeyPostQuantum;
     property public String kexAlgorithm;
     property public String? macAlgorithmC2S;
     property public String? macAlgorithmS2C;
@@ -702,6 +704,7 @@ package org.connectbot.sshlib {
     method public suspend java.lang.Object? forwardStream(io.ktor.utils.io.ByteReadChannel readChannel, io.ktor.utils.io.ByteWriteChannel writeChannel, java.lang.String remoteHost, int remotePort, optional java.lang.String originAddr, optional int originPort, kotlin.coroutines.Continuation<? super org.connectbot.sshlib.StreamForwarder?>);
     method @InaccessibleFromKotlin public org.connectbot.sshlib.ConnectionInfo? getConnectionInfo();
     method @InaccessibleFromKotlin public kotlinx.coroutines.flow.SharedFlow<java.lang.Throwable?> getDisconnectedFlow();
+    method @InaccessibleFromKotlin public Long? getLastRekeyAtEpochMillis();
     method @InaccessibleFromKotlin public java.util.List<org.connectbot.sshlib.AlgorithmPolicyWarning> getPolicyWarnings();
     method @InaccessibleFromKotlin public boolean isAuthenticated();
     method public boolean isPrivateKeyEncrypted(byte[] privateKeyData);
@@ -717,6 +720,7 @@ package org.connectbot.sshlib {
     property public org.connectbot.sshlib.ConnectionInfo? connectionInfo;
     property public kotlinx.coroutines.flow.SharedFlow<java.lang.Throwable?> disconnectedFlow;
     property public boolean isAuthenticated;
+    property public Long? lastRekeyAtEpochMillis;
     property public java.util.List<org.connectbot.sshlib.AlgorithmPolicyWarning> policyWarnings;
     property public java.net.InetSocketAddress? remoteAddress;
     field public static final org.connectbot.sshlib.SshClient.Companion Companion;
@@ -917,7 +921,7 @@ package org.connectbot.sshlib {
     method public KeyPair decodePemPrivateKey(java.lang.String pem, optional java.lang.String? password);
     method public java.lang.String encodeOpenSshPrivateKey(KeyPair keyPair, optional java.lang.String? password);
     method public java.lang.String encodePemPrivateKey(KeyPair keyPair, optional java.lang.String? password);
-    method @Deprecated public void ensureEd25519Support();
+    method public void ensureEd25519Support();
     field public static final org.connectbot.sshlib.SshKeys INSTANCE;
   }
 
@@ -948,6 +952,7 @@ package org.connectbot.sshlib {
   }
 
   public final class SshSigning {
+    method public byte[] encodeEcdsaSignature(java.lang.String algorithmName, byte[] derSignature);
     method public org.connectbot.sshlib.AuthPublicKey encodePublicKey(KeyPair keyPair);
     method public byte[] encodePublicKeyBlob(org.connectbot.sshlib.PublicKey publicKey);
     method public org.connectbot.sshlib.AuthPublicKey getPublicKey(java.lang.String algorithmName, byte[] privateKeyData, java.lang.String? passphrase);
@@ -1110,6 +1115,7 @@ package org.connectbot.sshlib.sk {
 
   public final class SkSignatureBlob {
     method @KotlinOnly public byte[] pack(org.connectbot.sshlib.sk.SkAlgorithm algorithm, byte[] rawSignature, byte flags, kotlin.UInt counter);
+    method public byte[] packWebAuthn(byte[] signature, byte[] authenticatorData, byte[] clientDataJson, String origin);
     property public static byte FLAG_USER_PRESENCE;
     property public static byte FLAG_USER_VERIFICATION;
     field public static final byte FLAG_USER_PRESENCE = 1; // 0x1

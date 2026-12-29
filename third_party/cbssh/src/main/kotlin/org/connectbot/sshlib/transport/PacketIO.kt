@@ -75,6 +75,9 @@ internal class PacketIO(
     private var sendAead: PacketAead? = null
     private var receiveAead: PacketAead? = null
 
+    // Only the packet reader accesses this scratch space. Decoders retain owned plaintext.
+    private var encryptedInput = ByteArray(0)
+
     // Whether to use ETM (Encrypt-then-MAC) mode for each direction
     private var sendEtm: Boolean = false
     private var receiveEtm: Boolean = false
@@ -256,7 +259,8 @@ internal class PacketIO(
         return ReceivedPacket(
             payload = payload,
             sequenceNumber = sequenceNumber,
-            messageNumber = payload.messageNumber(),
+            // Unknown message numbers have no enum entry. Only those need the raw Kaitai instance.
+            messageNumber = payload.messageType()?.id()?.toInt() ?: payload.messageNumber(),
         )
     }
 
@@ -371,9 +375,6 @@ internal class PacketIO(
         val expectedMac = mac.compute(receiveSequenceNumber, decryptedPacket)
         if (!MessageDigest.isEqual(receivedMac, expectedMac)) {
             logger.error("MAC verification failed for seq=$receiveSequenceNumber")
-            logger.error("  Received MAC: ${receivedMac.joinToString("") { "%02x".format(it) }}")
-            logger.error("  Expected MAC: ${expectedMac.joinToString("") { "%02x".format(it) }}")
-            logger.error("  Decrypted packet (${decryptedPacket.size} bytes): ${decryptedPacket.joinToString("") { "%02x".format(it) }}")
             throw TransportException("MAC verification failed")
         }
 
@@ -452,9 +453,15 @@ internal class PacketIO(
             throw TransportException("Invalid AEAD packet length: $packetLength")
         }
 
-        val encrypted = transport.read(packetLength + aead.tagLength)
-        bytesReceivedOnWire += encrypted.size
-        val plaintext = ByteBuffer.wrap(aead.decryptPacket(aadBytes, encrypted))
+        val wireSize = packetLength + aead.tagLength
+        val encrypted = if (transport is KtorTcpTransport) {
+            if (encryptedInput.size < wireSize) encryptedInput = ByteArray(wireSize)
+            transport.readInto(wireSize, encryptedInput)
+        } else {
+            transport.read(wireSize)
+        }
+        bytesReceivedOnWire += wireSize
+        val plaintext = ByteBuffer.wrap(aead.decryptPacket(aadBytes, encrypted, wireSize))
 
         receiveSequenceNumber++
         return extractPayloadStream(plaintext)

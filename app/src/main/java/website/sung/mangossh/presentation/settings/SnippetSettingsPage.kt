@@ -21,6 +21,7 @@ import website.sung.mangossh.presentation.EditorSaveOperation
 import website.sung.mangossh.presentation.asString
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,14 +37,14 @@ import website.sung.mangossh.data.vault.CommandSnippet
 import website.sung.mangossh.ui.components.MangoSectionHeader
 import website.sung.mangossh.ui.components.MangoSettingsCard
 
-/** Snippets detail page: post-connect commands that a host can run automatically. */
+/** Saved commands for manual terminal insertion and optional host startup. */
 @Composable
 internal fun SnippetSettingsPage(
     state: SnippetSettingsState,
     callbacks: SnippetSettingsCallbacks,
     modifier: Modifier = Modifier,
 ) {
-    var editingSnippet by remember { mutableStateOf<CommandSnippet?>(null) }
+    var editingSnippetId by rememberSaveable { mutableStateOf<String?>(null) }
     var showSnippetEditor by rememberSaveable { mutableStateOf(false) }
     val snippets = state.snippets
 
@@ -54,20 +55,20 @@ internal fun SnippetSettingsPage(
     ) {
         item {
             MangoSectionHeader(
-                text = stringResource(R.string.ui_post_connect_snippets),
+                text = stringResource(R.string.settings_snippets_header),
                 modifier = Modifier.padding(start = 16.dp),
             )
         }
         item {
             MangoSettingsCard {
                 Text(
-                    stringResource(R.string.ui_a_snippet_selected_in_the_host_editor_is_sent_automatically_when_the_she),
+                    stringResource(R.string.settings_snippets_help),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(
                     onClick = {
-                        editingSnippet = null
+                        editingSnippetId = null
                         showSnippetEditor = true
                     },
                 ) { Text(stringResource(R.string.ui_new_snippet_2)) }
@@ -91,7 +92,7 @@ internal fun SnippetSettingsPage(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                editingSnippet = snippet
+                                editingSnippetId = snippet.id
                                 showSnippetEditor = true
                             },
                         ) { Text(stringResource(R.string.common_edit)) }
@@ -103,16 +104,24 @@ internal fun SnippetSettingsPage(
     }
 
     if (showSnippetEditor) {
-        CommandSnippetDialog(
-            initial = editingSnippet,
-            onDismiss = {
+        val editingSnippet = editingSnippetId?.let { id -> snippets.firstOrNull { it.id == id } }
+        if (editingSnippetId != null && editingSnippet == null) {
+            LaunchedEffect(editingSnippetId) {
                 showSnippetEditor = false
-                editingSnippet = null
-            },
-            onSave = { label, script, appendNewline, save ->
-                callbacks.onSaveSnippet(editingSnippet?.id, label, script, appendNewline, save)
-            },
-        )
+                editingSnippetId = null
+            }
+        } else {
+            CommandSnippetDialog(
+                initial = editingSnippet,
+                onDismiss = {
+                    showSnippetEditor = false
+                    editingSnippetId = null
+                },
+                onSave = { label, script, appendNewline, save ->
+                    callbacks.onSaveSnippet(editingSnippet?.id, label, script, appendNewline, save)
+                },
+            )
+        }
     }
 }
 

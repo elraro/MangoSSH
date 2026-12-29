@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared contract for the preinstalled, pinned Linux Go toolchain.
-MANGOSSH_GO_VERSION="1.27.3"
-MANGOSSH_GO_SHA256="65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40"
+_MANGOSSH_GO_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tools/lib/toolchains.sh
+source "$_MANGOSSH_GO_LIB_DIR/toolchains.sh"
 
 ## Validates without downloading or allowing Go's automatic toolchain selection.
 mangossh_require_go() {

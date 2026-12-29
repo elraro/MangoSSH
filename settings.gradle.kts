@@ -8,8 +8,8 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        // The Plugin Portal publishes a different Compose marker POM than the one pinned from Central.
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 // Use the JDK selected by the caller or IDE; never provision a different JVM.
@@ -24,6 +24,7 @@ val javacName = if (System.getProperty("os.name").startsWith("Windows", ignoreCa
 check(file("${System.getProperty("java.home")}/bin/$javacName").isFile) {
     "MangoSSH requires a full JDK 17 installation, including javac."
 }
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
@@ -34,6 +35,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "MangoSSH"
 include(":app")
+include(":native:tsnetbridge-api")
 include(":third_party:termlib")
 include(":third_party:cbssh")
 include(":third_party:cbssh:protocol")

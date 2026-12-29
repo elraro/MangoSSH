@@ -2,6 +2,11 @@ INIT
 UTF8 1
 WANTSTATE g
 
+!REP before any graphic character
+RESET
+PUSH "\e[9b"
+  ?cursor = 0,0
+
 !REP no argument
 RESET
 PUSH "a\e[b"
@@ -126,3 +131,16 @@ PUSH "a\e[1000bb"
   putglyph 0x61 1 0,79
   putglyph 0x62 1 1,0
 
+
+!REP does not split a wide graphic character at the right margin
+RESET
+PUSH "\xe4\xb8\x80\e[80G\e[b"
+  putglyph 0x4e00 2 0,0
+  ?cursor = 0,79
+
+!REP with a count beyond any screen size
+RESET
+PUSH "\e[78Ga\e[2147483646b"
+  putglyph 0x61 1 0,77
+  putglyph 0x61 1 0,78
+  putglyph 0x61 1 0,79

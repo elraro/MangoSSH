@@ -62,6 +62,7 @@ struct VTermState
 
   const VTermStateCallbacks *callbacks;
   void *cbdata;
+  bool callbacks_has_premove;
 
   const VTermStateFallbacks *fallbacks;
   void *fbdata;
@@ -90,7 +91,8 @@ struct VTermState
 
   /* lineinfo will == lineinfos[0] or lineinfos[1], depending on altscreen */
   VTermLineInfo *lineinfo;
-#define ROWWIDTH(state,row) ((state)->lineinfo[(row)].doublewidth ? ((state)->cols / 2) : (state)->cols)
+/* A double-width line always holds at least one character, even on one column. */
+#define ROWWIDTH(state,row) (((state)->lineinfo[(row)].doublewidth && (state)->cols > 1) ? ((state)->cols / 2) : (state)->cols)
 #define THISROWWIDTH(state) ROWWIDTH(state, (state)->pos.row)
 
   /* Mouse state */
@@ -226,6 +228,7 @@ struct VTerm
         char leader[CSI_LEADER_MAX];
 
         int argi;
+        bool args_overflow;
         long args[CSI_ARGS_MAX];
       } csi;
       struct {

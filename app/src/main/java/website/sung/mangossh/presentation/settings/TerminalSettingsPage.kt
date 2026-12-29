@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import website.sung.mangossh.R
 import website.sung.mangossh.domain.TerminalBehavior
+import website.sung.mangossh.domain.TerminalPasteConfirmationMode
 import website.sung.mangossh.presentation.TerminalAppearanceCard
 import website.sung.mangossh.ui.components.MangoPreferenceGroup
 import website.sung.mangossh.ui.components.MangoSectionHeader
@@ -66,6 +67,24 @@ private fun TerminalBehaviorCard(
     val newSessionsNote = stringResource(R.string.settings_applies_to_new_sessions)
     MangoPreferenceGroup(modifier = Modifier.testTag("terminal_behavior_card")) {
         SettingsChoiceRow(
+            label = stringResource(R.string.settings_terminal_paste_confirmation_title),
+            options = TerminalPasteConfirmationMode.entries,
+            selected = behavior.pasteConfirmationMode,
+            optionLabel = { mode ->
+                stringResource(
+                    when (mode) {
+                        TerminalPasteConfirmationMode.ALWAYS -> R.string.settings_terminal_paste_confirmation_always
+                        TerminalPasteConfirmationMode.MULTILINE_OR_LARGE ->
+                            R.string.settings_terminal_paste_confirmation_multiline_or_large
+                        TerminalPasteConfirmationMode.NEVER -> R.string.settings_terminal_paste_confirmation_never
+                    },
+                )
+            },
+            onSelect = callbacks.onSetPasteConfirmationMode,
+            optionTestTag = { "settings_paste_confirmation_${it.preferenceValue}" },
+            modifier = Modifier.testTag("settings_paste_confirmation_control"),
+        )
+        SettingsChoiceRow(
             label = stringResource(R.string.settings_terminal_scrollback_title),
             options = TerminalBehavior.scrollbackChoices(behavior.scrollbackLines),
             selected = behavior.scrollbackLines,
@@ -95,11 +114,25 @@ private fun TerminalBehaviorCard(
             modifier = Modifier.testTag("settings_auto_detect_urls_switch"),
         )
         SettingsSwitchRow(
+            title = stringResource(R.string.settings_terminal_remote_clipboard_title),
+            summary = stringResource(R.string.settings_terminal_remote_clipboard_summary),
+            checked = behavior.allowRemoteClipboard,
+            onCheckedChange = callbacks.onSetAllowRemoteClipboard,
+            modifier = Modifier.testTag("settings_remote_clipboard_switch"),
+        )
+        SettingsSwitchRow(
             title = stringResource(R.string.settings_terminal_keep_screen_on_title),
             summary = stringResource(R.string.settings_terminal_keep_screen_on_summary),
             checked = behavior.keepScreenOn,
             onCheckedChange = callbacks.onSetKeepScreenOn,
             modifier = Modifier.testTag("settings_keep_screen_on_switch"),
+        )
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_terminal_start_in_immersive_title),
+            summary = stringResource(R.string.settings_terminal_start_in_immersive_summary),
+            checked = behavior.startInImmersiveMode,
+            onCheckedChange = callbacks.onSetStartInImmersiveMode,
+            modifier = Modifier.testTag("settings_start_in_immersive_switch"),
         )
         SettingsChoiceRow(
             label = stringResource(R.string.settings_terminal_pinch_zoom_title),

@@ -46,3 +46,12 @@ RESIZE 30,100
 PUSH "C"
   putglyph 0x43 1 0,80
   ?cursor = 0,81
+
+!Restored cursor stays on a smaller screen
+RESET
+RESIZE 25,80
+PUSH "\e[25;80H\e7"
+RESIZE 10,40
+PUSH "\e8"
+  ?cursor = 9,39
+PUSH "\e#6"

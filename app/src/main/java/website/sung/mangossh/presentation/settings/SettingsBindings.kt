@@ -29,7 +29,7 @@ internal fun rememberSettingsCallbacks(
     tsnetDeviceActions: TsnetDeviceActions,
 ): SettingsCallbacks {
     val context = LocalContext.current
-    return remember(viewModel, onSetAppLanguage, onRemoveSnippet, tsnetDeviceActions) {
+    return remember(viewModel, context, onSetAppLanguage, onRemoveSnippet, tsnetDeviceActions) {
         SettingsCallbacks(
             appearance = AppearanceSettingsCallbacks(
                 onSetLanguage = onSetAppLanguage,
@@ -45,14 +45,20 @@ internal fun rememberSettingsCallbacks(
                 onSetScrollbackLines = viewModel::setTerminalScrollbackLines,
                 onSetBoldAsBright = viewModel::setTerminalBoldAsBright,
                 onSetAutoDetectUrls = viewModel::setTerminalAutoDetectUrls,
+                onSetAllowRemoteClipboard = viewModel::setTerminalAllowRemoteClipboard,
                 onSetKeepScreenOn = viewModel::setTerminalKeepScreenOn,
                 onSetMaxPinchZoomScale = viewModel::setTerminalMaxPinchZoomScale,
+                onSetPasteConfirmationMode = viewModel::setTerminalPasteConfirmationMode,
+                onSetStartInImmersiveMode = viewModel::setTerminalStartInImmersiveMode,
             ),
             shortcuts = ShortcutSettingsCallbacks(
                 onSaveShortcuts = viewModel::saveTerminalShortcuts,
                 onSetRightAltMode = viewModel::setTerminalRightAltMode,
                 onSetDelKeyMode = viewModel::setTerminalDelKeyMode,
                 onSetCtrlEnterSendsLineFeed = viewModel::setTerminalCtrlEnterSendsLineFeed,
+                onSetShortcutBarVisibility = viewModel::setTerminalShortcutBarVisibility,
+                onSetLocalShortcut = viewModel::setTerminalLocalShortcut,
+                onSetVolumeKeysAdjustFontSize = viewModel::setTerminalVolumeKeysAdjustFontSize,
             ),
             connection = ConnectionSettingsCallbacks(
                 onSetKeepaliveSeconds = viewModel::setConnectionKeepaliveSeconds,
@@ -69,6 +75,7 @@ internal fun rememberSettingsCallbacks(
                 onSetAutoLockDelay = viewModel::setAutoLockDelay,
                 onSetReauthentication = viewModel::setReauthentication,
                 onClearEditorDrafts = viewModel::clearEditorDrafts,
+                onSetBlockScreenshots = viewModel::setBlockScreenshots,
             ),
             backup = BackupSettingsCallbacks(
                 onSaveWebDav = viewModel::saveWebDavConfig,

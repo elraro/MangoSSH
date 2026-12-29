@@ -215,7 +215,7 @@ private fun SecurityDetail(controller: HostEditorController, keys: List<SshKeySu
     val draft = controller.draft
     MangoPreferenceGroup {
         if (draft.protocol == ConnectionProtocol.SSH) SettingsSwitchRow(stringResource(R.string.ui_enable_ssh_agent_forwarding),
-            draft.agentForwarding, { controller.draft = draft.copy(agentForwarding = it) }, Modifier.testTag("host_editor_agent_enabled"))
+            draft.agentForwarding, { controller.draft = draft.withAgentForwarding(it) }, Modifier.testTag("host_editor_agent_enabled"))
         if (draft.protocol == ConnectionProtocol.SSH && draft.agentForwarding) {
             AgentAllowlist(draft.agentPolicy.allowedKeyIds, keys) { controller.draft = draft.copy(agentPolicy = draft.agentPolicy.copy(allowedKeyIds = it)) }
             SettingsSwitchRow(stringResource(R.string.host_policy_confirm_signature), draft.agentPolicy.confirmEachSignature,

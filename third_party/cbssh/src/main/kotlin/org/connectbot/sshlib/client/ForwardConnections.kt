@@ -22,6 +22,9 @@ import org.connectbot.sshlib.PortForwardStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** Clients of one forward that may negotiate or wait for their SSH channel at the same time. */
+internal const val MAX_PENDING_CONNECTIONS = 64
+
 /**
  * The data connections ([DataForwarder]s) of one forward, with the counts reported as [PortForwardActivity].
  *

@@ -234,6 +234,13 @@ internal enum class KexEntry(
         false,
         { Curve25519KeyExchange() },
     ),
+    CURVE25519_SHA256_LIBSSH(
+        "curve25519-sha256@libssh.org",
+        HASH_SHA256,
+        KexType.ECDH,
+        false,
+        { Curve25519KeyExchange() },
+    ),
     ECDH_SHA2_NISTP256(
         "ecdh-sha2-nistp256",
         HASH_SHA256,
@@ -323,12 +330,13 @@ internal enum class KexEntry(
 internal enum class SignatureEntry(
     val sshName: String,
     internal val algorithm: SshSignatureAlgorithm,
+    val isPostQuantum: Boolean = false,
 ) {
-    SSH_MLDSA44_ED25519("ssh-mldsa44-ed25519", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA44_ED25519)),
-    SSH_MLDSA87_P384("ssh-mldsa87-p384", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA87_P384)),
-    SSH_MLDSA44("ssh-mldsa-44", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA44)),
-    SSH_MLDSA65("ssh-mldsa-65", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA65)),
-    SSH_MLDSA87("ssh-mldsa-87", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA87)),
+    SSH_MLDSA44_ED25519("ssh-mldsa44-ed25519", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA44_ED25519), isPostQuantum = true),
+    SSH_MLDSA87_P384("ssh-mldsa87-p384", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA87_P384), isPostQuantum = true),
+    SSH_MLDSA44("ssh-mldsa-44", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA44), isPostQuantum = true),
+    SSH_MLDSA65("ssh-mldsa-65", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA65), isPostQuantum = true),
+    SSH_MLDSA87("ssh-mldsa-87", MldsaSignatureAlgorithm(MldsaAlgorithm.MLDSA87), isPostQuantum = true),
     SSH_ED25519("ssh-ed25519", Ed25519SignatureAlgorithm),
     SSH_ED448("ssh-ed448", Ed448SignatureAlgorithm),
     ECDSA_SHA2_NISTP256("ecdsa-sha2-nistp256", EcdsaSignatureAlgorithm),
@@ -337,6 +345,8 @@ internal enum class SignatureEntry(
     RSA_SHA2_256("rsa-sha2-256", RsaSignatureAlgorithm),
     RSA_SHA2_512("rsa-sha2-512", RsaSignatureAlgorithm),
     SSH_RSA(KEY_TYPE_SSH_RSA, RsaSignatureAlgorithm),
+    SK_ED25519("sk-ssh-ed25519@openssh.com", SkSignatureAlgorithm),
+    SK_ECDSA_P256("sk-ecdsa-sha2-nistp256@openssh.com", SkSignatureAlgorithm),
     ;
 
     companion object {
@@ -357,6 +367,8 @@ internal enum class SignatureEntry(
                     SSH_RSA, SSH_MLDSA44, SSH_MLDSA65, SSH_MLDSA87 -> false
                     SSH_MLDSA87_P384 -> MldsaAlgorithm.MLDSA87_P384.isAvailable()
                     SSH_MLDSA44_ED25519 -> MldsaAlgorithm.MLDSA44_ED25519.isAvailable()
+                    // Preserve MangoSSH's host key offers; security keys can be selected explicitly.
+                    SK_ED25519, SK_ECDSA_P256 -> false
                     SSH_ED448 -> ed448Available
                     else -> true
                 }

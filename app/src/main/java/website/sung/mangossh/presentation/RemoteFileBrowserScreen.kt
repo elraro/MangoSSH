@@ -1,9 +1,7 @@
 package website.sung.mangossh.presentation
 
-import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import website.sung.mangossh.presentation.rememberAppDocumentLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -55,8 +54,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,8 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import website.sung.mangossh.R
-import website.sung.mangossh.session.LocalDocumentTree
-import website.sung.mangossh.session.MAX_REMOTE_DIRECTORY_ENTRIES
 import website.sung.mangossh.session.RemoteFileEntry
 import website.sung.mangossh.session.RemoteFileKind
 import website.sung.mangossh.session.RemoteFilePaths
@@ -99,8 +98,8 @@ fun RemoteFileBrowserScreen(
     onOpenEntry: (RemoteFileEntry) -> Unit,
     onDownload: (sessionId: String, remotePath: String, destination: Uri) -> Unit,
     onDownloadDirectory: (sessionId: String, remotePath: String, destinationTree: Uri) -> Unit,
-    onUpload: (Uri, String) -> Unit,
-    onUploadDirectory: (Uri, String) -> Unit,
+    onUpload: (sessionId: String, remoteDirectory: String, source: Uri) -> Unit,
+    onUploadDirectory: (sessionId: String, remoteDirectory: String, sourceTree: Uri) -> Unit,
     onDismissPreview: () -> Unit,
     onClose: () -> Unit,
     onEditText: (String) -> Unit = {},
@@ -117,8 +116,14 @@ fun RemoteFileBrowserScreen(
     onPlatform: (RemotePlatform) -> Unit = {},
     onTasks: () -> Unit = {},
     operationBusy: Boolean = false,
+    onListingChange: (RemoteListingOptions) -> Unit = {},
 ) {
     val context = LocalContext.current
+    var filtering by retain(state.sessionId, state.path) { mutableStateOf(false) }
+    if (filtering) RemoteListingDialog(state, apply = { options ->
+        filtering = false
+        onListingChange(options)
+    }, close = { filtering = false })
     var managementAction by remember(state.sessionId) { mutableStateOf<RemoteManagementAction?>(null) }
     val manage: (RemoteManagementAction) -> Unit = { action ->
         if (action.kind == RemoteOperationKind.DELETE) onOperation(RemoteOperationRequest(state.sessionId, RemoteOperationKind.DELETE, action.paths))
@@ -138,6 +143,10 @@ fun RemoteFileBrowserScreen(
     var pendingDownloadSession by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDirectoryPath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDirectorySession by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUploadSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUploadDirectory by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUploadTreeSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUploadTreeDirectory by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadLauncher = rememberAppDocumentLauncher(
         DownloadDocumentContract(),
     ) { uri ->
@@ -159,12 +168,20 @@ fun RemoteFileBrowserScreen(
         if (uri != null && remotePath != null && sessionId != null) onDownloadDirectory(sessionId, remotePath, uri)
     }
     val uploadLauncher = rememberAppDocumentLauncher(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onUpload(uri, uri.displayName(context))
+        val sessionId = pendingUploadSession
+        val directory = pendingUploadDirectory
+        pendingUploadSession = null
+        pendingUploadDirectory = null
+        if (uri != null && sessionId != null && directory != null) onUpload(sessionId, directory, uri)
     }
     val directoryUploadLauncher = rememberAppDocumentLauncher(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        if (uri != null) onUploadDirectory(uri, uri.treeDisplayName(context))
+        val sessionId = pendingUploadTreeSession
+        val directory = pendingUploadTreeDirectory
+        pendingUploadTreeSession = null
+        pendingUploadTreeDirectory = null
+        if (uri != null && sessionId != null && directory != null) onUploadDirectory(sessionId, directory, uri)
     }
     val startDownload: (String) -> Unit = { remotePath ->
         pendingDownloadPath = remotePath
@@ -205,16 +222,36 @@ fun RemoteFileBrowserScreen(
                 busy = operationBusy,
                 onClose = onClose,
                 onHome = onHome,
-                onUploadFile = { uploadLauncher.launch(arrayOf("*/*")) },
-                onUploadFolder = { directoryUploadLauncher.launch(null) },
+                onUploadFile = {
+                    pendingUploadSession = state.sessionId
+                    pendingUploadDirectory = state.path
+                    uploadLauncher.launch(arrayOf("*/*"))
+                },
+                onUploadFolder = {
+                    pendingUploadTreeSession = state.sessionId
+                    pendingUploadTreeDirectory = state.path
+                    directoryUploadLauncher.launch(null)
+                },
                 onTasks = onTasks,
                 onAction = manage,
                 onSelectAll = onSelectAll,
+                onFilter = { filtering = true },
             )
 
             if (!state.isConnecting) {
                 RemoteManagementToolbar(state, operationBusy, manage, onCopy, onOperation, onSelectAll, onClearSelection, onClearClipboard)
                 RemoteBreadcrumbs(sessionId = state.sessionId, path = state.path, onNavigate = onNavigate)
+                if (state.listingView != null && state.errorMessage == null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { filtering = true }, enabled = !state.isLoading, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.listing_results, state.visibleEntries.size, state.entries.size))
+                        }
+                        IconButton(onClick = { onListingChange(RemoteListingOptions()) }, enabled = !state.isLoading,
+                            modifier = Modifier.testTag("listing-reset")) {
+                            Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.listing_reset))
+                        }
+                    }
+                }
             }
 
             if (state.isConnecting) {
@@ -226,6 +263,9 @@ fun RemoteFileBrowserScreen(
                 )
             } else {
                 val refreshLabel = stringResource(R.string.common_refresh)
+                val listState = key(state.sessionId, state.path, state.listingView?.options) {
+                    rememberLazyListState()
+                }
                 val refresh = { if (!state.isLoading) onRefresh() }
                 // Empty and error states still need a full-height scrollable child:
                 // nested scrolling is what makes a pull gesture reach Material's container.
@@ -235,6 +275,7 @@ fun RemoteFileBrowserScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth().testTag("remote-file-refresh"),
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize().testTag("remote-file-list").semantics {
                             customActions = if (state.isLoading) emptyList() else listOf(
                                 CustomAccessibilityAction(refreshLabel) { onRefresh(); true },
@@ -252,14 +293,19 @@ fun RemoteFileBrowserScreen(
                                 if (state.truncated) {
                                     item {
                                         Text(
-                                            text = stringResource(R.string.remote_file_directory_truncated, MAX_REMOTE_DIRECTORY_ENTRIES),
+                                            text = stringResource(R.string.remote_file_directory_truncated, state.entries.size),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                         )
                                     }
                                 }
-                                items(state.entries, key = { it.path }) { entry ->
+                                if (!state.isLoading && state.visibleEntries.isEmpty()) {
+                                    item {
+                                        RemoteBrowserMessage(stringResource(R.string.listing_no_matches), isError = false, onRetry = null)
+                                    }
+                                }
+                                items(state.visibleEntries, key = { it.path }) { entry ->
                                     RemoteFileRow(
                                         entry = entry,
                                         onOpen = { if (state.selectedPaths.isNotEmpty()) onToggleSelection(entry.path) else onOpenEntry(entry) },
@@ -380,16 +426,6 @@ private fun OpenElsewhereMenuItems(
         modifier = Modifier.testTag("remote-open-stream"),
     )
 }
-
-/**
- * Display name of a folder the user picked with the tree contract.
- *
- * A tree URI is not openable, so the name comes from the document it points at
- * rather than from [OpenableColumns].
- */
-private fun Uri.treeDisplayName(context: Context): String = runCatching {
-    LocalDocumentTree.displayName(context.contentResolver, LocalDocumentTree.rootOf(this))
-}.getOrNull().orEmpty()
 
 /**
  * Keeps the current directory visible after navigation or a width change without

@@ -36,7 +36,6 @@ import org.connectbot.sshlib.Timeouts
 import org.connectbot.sshlib.client.asReadOnlyBuffer
 import org.connectbot.sshlib.kaitaiParseFailureOrNull
 import org.connectbot.sshlib.protocol.ByteString
-import org.connectbot.sshlib.protocol.SftpAcceptedTransition
 import org.connectbot.sshlib.protocol.SftpCopyData
 import org.connectbot.sshlib.protocol.SftpState
 import org.connectbot.sshlib.protocol.SftpStateMachine
@@ -48,7 +47,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
-private typealias SftpTransition = suspend (suspend (SftpAcceptedTransition) -> Unit) -> Boolean
+private typealias SftpTransition = suspend (() -> Unit) -> Boolean
 
 /**
  * Internal implementation of [SftpClient].
@@ -66,7 +65,6 @@ internal class SftpClientImpl private constructor(
     private val requestTimeoutMs: Long,
 ) : SftpClient {
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val closed = AtomicBoolean()
 
     override val isOpen: Boolean get() = !closed.get() && session.isOpen && stateMachine.state == SftpState.READY
@@ -96,18 +94,7 @@ internal class SftpClientImpl private constructor(
         val payload = ByteBuffer.allocate(4 + handle.handle.size)
         putString(payload, handle.handle)
 
-        return dispatchRequest(SSH_FXP_CLOSE, payload.array(), stateMachine::closeHandle) { response ->
-            if (response.type == SSH_FXP_STATUS) {
-                val status = decodeStatus(response.payloadBuffer)
-                if (status == SftpStatusCode.OK) {
-                    SftpResult.Success(Unit)
-                } else {
-                    decodeStatusError(response.payloadBuffer)
-                }
-            } else {
-                SftpResult.Success(Unit)
-            }
-        }
+        return dispatchStatusRequest(SSH_FXP_CLOSE, payload.array(), stateMachine::closeHandle)
     }
 
     override suspend fun read(handle: SftpFileHandle, offset: Long, length: Int): SftpResult<ByteArray?> = readData(handle, offset, length) { it.data() }
@@ -389,7 +376,7 @@ internal class SftpClientImpl private constructor(
         transition: SftpTransition = stateMachine::request,
         timeoutMs: Long = requestTimeoutMs,
         map: (SftpRawPacket) -> SftpResult<T>,
-    ): SftpResult<T> = when (val result = dispatcher.request(type, payload, timeoutMs) { action -> transition { action() } }) {
+    ): SftpResult<T> = when (val result = dispatcher.request(type, payload, timeoutMs, transition)) {
         is SftpResult.Success -> try {
             map(result.value)
         } catch (e: SftpDecodeException) {
@@ -427,7 +414,7 @@ internal class SftpClientImpl private constructor(
                 decodeStatusError(response.payloadBuffer)
             }
         } else {
-            SftpResult.ProtocolError("Expected SFTP status response")
+            SftpResult.ProtocolError("Expected SSH_FXP_STATUS for SFTP request $type, got ${response.type}")
         }
     }
 
@@ -505,27 +492,37 @@ internal class SftpClientImpl private constructor(
             val stateMachine = SftpStateMachine()
             val dispatcher = SftpDispatcher(packetIO, stateMachine)
 
-            // Send SSH_FXP_INIT
+            // Send SSH_FXP_INIT and read SSH_FXP_VERSION within requestTimeoutMs
             val initPayload = ByteBuffer.allocate(4)
             initPayload.putInt(SFTP_VERSION)
-            val initResult = if (stateMachine.sendInit {}) {
-                dispatcher.writeRaw(SSH_FXP_INIT, initPayload.array())
+            suspend fun initAndVersion(): SftpResult<SftpRawPacket> {
+                val initResult = if (stateMachine.sendInit()) {
+                    dispatcher.writeRaw(SSH_FXP_INIT, initPayload.array())
+                } else {
+                    return SftpResult.ProtocolError("Failed to admit SFTP INIT")
+                }
+                when (val w = initResult) {
+                    is SftpResult.Success -> {}
+                    is SftpResult.ServerError -> return w
+                    is SftpResult.ProtocolError -> return w
+                    is SftpResult.IoError -> return w
+                }
+                return dispatcher.readRaw()
+            }
+            val versionResult = if (requestTimeoutMs > 0L) {
+                withTimeoutOrNull(requestTimeoutMs) { initAndVersion() }
+                    ?: run {
+                        session.close()
+                        return SftpResult.IoError(java.util.concurrent.TimeoutException("SFTP INIT timed out"))
+                    }
             } else {
-                return SftpResult.ProtocolError("Failed to admit SFTP INIT")
+                initAndVersion()
             }
-            when (val w = initResult) {
-                is SftpResult.Success -> {}
-                is SftpResult.ServerError -> return w
-                is SftpResult.ProtocolError -> return w
-                is SftpResult.IoError -> return w
-            }
-
-            // Read SSH_FXP_VERSION
-            val versionPacket = when (val r = dispatcher.readRaw()) {
-                is SftpResult.Success -> r.value
-                is SftpResult.ServerError -> return r
-                is SftpResult.ProtocolError -> return r
-                is SftpResult.IoError -> return r
+            val versionPacket = when (versionResult) {
+                is SftpResult.Success -> versionResult.value
+                is SftpResult.ServerError -> return versionResult
+                is SftpResult.ProtocolError -> return versionResult
+                is SftpResult.IoError -> return versionResult
             }
             if (versionPacket.type != SSH_FXP_VERSION) {
                 return SftpResult.ProtocolError(

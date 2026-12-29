@@ -26,6 +26,12 @@ PUSH "\e]52;c;SGVsbG"
 PUSH "8s\e\\"
   selection-set mask=0001 "lo,"]
 
+!Set clipboard; data after padding is decoded from a clean state
+PUSH "\e]52;c;SGVsbG8sIHdvcmxkCg==SGVs"
+  selection-set mask=0001 ["Hello, world\nHel"
+PUSH "bG8s\e\\"
+  selection-set mask=0001 "lo,"]
+
 !Set clipboard; empty first chunk
 PUSH "\e]52;c;"
 PUSH "SGVsbG8s\e\\"

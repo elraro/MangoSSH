@@ -19,17 +19,14 @@ package org.connectbot.sshlib.crypto
 
 import org.connectbot.sshlib.SshException
 import org.connectbot.sshlib.crypto.ed25519.Ed25519PrivateKey
-import org.connectbot.sshlib.protocol.OpensshMldsaEd25519PrivateKey
-import org.connectbot.sshlib.protocol.toByteArray
 import java.io.ByteArrayOutputStream
 import java.security.KeyPair
-import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
-import java.security.interfaces.EdECPrivateKey
 import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPublicKey
+import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
 
 internal object OpenSshKeyWriter {
@@ -108,11 +105,19 @@ internal object OpenSshKeyWriter {
         out.write(encodeUint32(checkInt))
         out.write(encodeUint32(checkInt))
 
+        val mldsa = MldsaAlgorithm.fromSshName(keyType)
         when {
-            keyType == "ssh-mldsa44-ed25519" -> writeMldsaEd25519Private(out, keyPair)
+            mldsa?.isComposite == true -> {
+                out.write(encodeSshString(keyType.toByteArray(Charsets.US_ASCII)))
+                out.write(MldsaPrivateKeys.exportOpenSsh(mldsa, keyPair))
+            }
+
             keyType == "ssh-ed25519" -> writeEd25519Private(out, keyPair)
+
             keyType.startsWith("ecdsa-sha2-") -> writeEcdsaPrivate(out, keyPair, keyType)
+
             keyType == "ssh-rsa" -> writeRsaPrivate(out, keyPair)
+
             else -> throw SshException("Unsupported key type for OpenSSH encoding: $keyType")
         }
 
@@ -128,20 +133,6 @@ internal object OpenSshKeyWriter {
         }
 
         return out.toByteArray()
-    }
-
-    private fun writeMldsaEd25519Private(out: ByteArrayOutputStream, keyPair: KeyPair) {
-        val rawPublic = MldsaAlgorithm.decodePublicKey(keyPair.public).second
-        val seeds = MldsaPrivateKeys.openSshSeeds(keyPair)
-        val fields = OpensshMldsaEd25519PrivateKey().apply {
-            setLenPublicKey(rawPublic.size.toLong())
-            setPublicKey(rawPublic)
-            setLenPrivateKey(seeds.size.toLong())
-            setPrivateKey(seeds)
-            _check()
-        }
-        out.write(encodeSshString("ssh-mldsa44-ed25519".toByteArray(Charsets.US_ASCII)))
-        out.write(fields.toByteArray())
     }
 
     private fun writeEd25519Private(out: ByteArrayOutputStream, keyPair: KeyPair) {
@@ -164,52 +155,13 @@ internal object OpenSshKeyWriter {
     }
 
     private fun extractEd25519Seed(keyPair: KeyPair): ByteArray {
-        val privKey = keyPair.private
-        // Check our own key class first: EdECPrivateKey exists only on Java 15+
-        // and Android 13+, so resolving it on older Android throws.
-        return when {
-            privKey.javaClass.name.contains("Ed25519PrivateKey") -> {
-                // Our Ed25519PrivateKey or similar — extract from PKCS#8 encoding
-                val encoded = privKey.encoded
-                runCatching {
-                    val reader = DerReader(encoded)
-                    reader.readSequence { seq ->
-                        seq.readInteger() // version
-                        seq.readSequence { algId -> while (algId.hasRemaining()) algId.skipTag() }
-                        val innerBytes = seq.readOctetString()
-                        val innerReader = DerReader(innerBytes)
-                        innerReader.readOctetString()
-                    }
-                }.getOrElse {
-                    throw SshException("Cannot extract Ed25519 seed from ${privKey.javaClass}", it)
-                }
-            }
-
-            else -> platformEd25519Seed(privKey) ?: pkcs8Ed25519Seed(privKey)
-        }
-    }
-
-    /**
-     * Providers such as Android's Conscrypt return Ed25519 keys that implement neither our class
-     * nor EdECPrivateKey; their RFC 8410 PKCS#8 encoding still carries the seed, which is how
-     * signing reads these keys too.
-     */
-    private fun pkcs8Ed25519Seed(privKey: PrivateKey): ByteArray {
-        val encoded = privKey.encoded?.takeIf { privKey.format == "PKCS#8" }
-            ?: throw SshException("Cannot extract Ed25519 seed from ${privKey.javaClass}")
+        // Older Android releases lack the JCA EdEC interfaces, even for software keys.
+        val encoded = keyPair.private.encoded ?: throw SshException("Ed25519 private key is not exportable")
         return try {
             Ed25519PrivateKey(PKCS8EncodedKeySpec(encoded)).getSeed()
-        } catch (e: Exception) {
-            throw SshException("Cannot extract Ed25519 seed from ${privKey.javaClass}", e)
-        } finally {
-            encoded.fill(0)
+        } catch (e: InvalidKeySpecException) {
+            throw SshException("Cannot extract Ed25519 seed", e)
         }
-    }
-
-    private fun platformEd25519Seed(privKey: PrivateKey): ByteArray? = try {
-        (privKey as? EdECPrivateKey)?.bytes?.orElseThrow { SshException("Cannot extract Ed25519 seed") }
-    } catch (_: LinkageError) {
-        null
     }
 
     private fun writeEcdsaPrivate(out: ByteArrayOutputStream, keyPair: KeyPair, keyType: String) {

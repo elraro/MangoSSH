@@ -25,11 +25,16 @@ import io.ktor.network.sockets.openReadChannel
 import io.ktor.network.sockets.openWriteChannel
 import io.ktor.network.sockets.toJavaAddress
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import org.connectbot.sshlib.Timeouts
 import org.connectbot.sshlib.PortForwarder
 import org.connectbot.sshlib.Socks5Authenticator
 import org.slf4j.LoggerFactory
@@ -91,9 +96,19 @@ internal class DynamicPortForwarder(
     private fun startAcceptLoop() {
         acceptJob = scope.launch {
             try {
+                // Bounds half-open tunnels only; an established relay holds no permit.
+                val pending = Semaphore(MAX_PENDING_CONNECTIONS)
                 while (isActive) {
+                    pending.acquire()
                     val socket = serverSocket.accept()
-                    launch { handleConnection(socket) }
+                    // Undispatched, so the socket is owned even if stop() races this launch.
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            handleConnection(socket)
+                        } finally {
+                            pending.release()
+                        }
+                    }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Normal shutdown
@@ -102,6 +117,8 @@ internal class DynamicPortForwarder(
             } finally {
                 listening = false
                 connections.stopped()
+                try { serverSocket.close() } catch (_: Exception) {}
+                try { selectorManager.close() } catch (_: Exception) {}
             }
         }
     }
@@ -114,7 +131,9 @@ internal class DynamicPortForwarder(
         val writeChannel = socket.openWriteChannel(autoFlush = false)
 
         val request = try {
-            socks5Handler.handleHandshake(readChannel, writeChannel)
+            withTimeoutOrNull(Timeouts.FORWARD_SETUP_TIMEOUT_MS) {
+                socks5Handler.handleHandshake(readChannel, writeChannel)
+            }
         } catch (e: Exception) {
             logger.debug("SOCKS5 handshake failed: ${e.message}")
             socket.close()
@@ -135,6 +154,8 @@ internal class DynamicPortForwarder(
 
         val sshChannel = try {
             connection.openDirectTcpipChannel(request.host, request.port, originAddr, originPort)
+        } catch (_: TimeoutCancellationException) {
+            null
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) { null }
@@ -169,12 +190,8 @@ internal class DynamicPortForwarder(
         connections.stopped()
 
         acceptJob?.cancel()
-        serverSocket.close()
-        selectorManager.close()
+        try { serverSocket.close() } catch (_: Exception) {}
+        try { selectorManager.close() } catch (_: Exception) {}
         connections.snapshot().forEach { it.abort() }
-
-        try {
-            serverSocket.close()
-        } catch (_: Exception) {}
     }
 }
