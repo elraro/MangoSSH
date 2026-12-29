@@ -428,7 +428,7 @@ or transfers. An approval timeout offers a link back to the node settings.
 
 A sideloaded install of the `github` distribution can check **Settings** for a
 newer signed release from
-`https://github.com/sunging/MangoSSH/releases/latest`, download its APK to
+`https://github.com/elraro/MangoSSH/releases/latest`, download its APK to
 app-private cache storage, verify the download's SHA-256 against the release's
 published `SHA256SUMS` asset, and hand the verified file to the system package
 installer. A release with no `SHA256SUMS` cannot be installed in-app; MangoSSH

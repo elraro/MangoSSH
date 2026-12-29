@@ -50,7 +50,7 @@ import website.sung.mangossh.ui.components.MangoPreferenceGroup
 import website.sung.mangossh.ui.components.SettingsCategoryRow
 
 /** Public source repository, available in every distribution without coupling About to the self-updater. */
-internal fun projectRepositoryUrl(): String = "https://github.com/sunging/MangoSSH"
+internal fun projectRepositoryUrl(): String = "https://github.com/elraro/MangoSSH"
 
 /**
  * About detail page with a footer at the bottom of the available pane.

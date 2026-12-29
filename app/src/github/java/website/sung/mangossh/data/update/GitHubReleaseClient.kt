@@ -273,7 +273,7 @@ internal class GitHubReleaseClient(
 
     companion object {
         /** Canonical public repository used by both update checks and the About page. */
-        internal const val REPO_SLUG = "sunging/MangoSSH"
+        internal const val REPO_SLUG = "elraro/MangoSSH"
 
         private const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
         private const val GITHUB_API_VERSION = "2022-11-28"

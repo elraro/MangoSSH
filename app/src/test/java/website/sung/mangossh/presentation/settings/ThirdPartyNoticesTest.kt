@@ -46,7 +46,7 @@ class ThirdPartyNoticesTest {
 
     @Test
     fun projectPageUsesTheCanonicalRepository() {
-        assertEquals("https://github.com/sunging/MangoSSH", projectRepositoryUrl())
+        assertEquals("https://github.com/elraro/MangoSSH", projectRepositoryUrl())
     }
 
     private fun locateRepositoryRoot(): Path {
