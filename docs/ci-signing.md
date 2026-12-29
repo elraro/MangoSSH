@@ -18,9 +18,26 @@ branch deployment policies restricted to the named main/develop branches and
 the existing
 ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and
 ANDROID_KEY_PASSWORD environment secrets. Any missing signing secret fails the
-signing job and reports only the missing configuration name. This local change
-does not configure GitHub environment policies. The main-only publishing
-workflow is unchanged.
+signing job and reports only the missing configuration name.
+
+The publishing workflow reads the same four secrets from a separate
+`production-release` environment, restricted to `main`. Keep the secrets out of
+the repository level, where every workflow could read them. The keystore is
+PKCS12, so ANDROID_KEY_PASSWORD must equal ANDROID_KEYSTORE_PASSWORD.
+
+## Signing identity of this fork
+
+Releases of `elraro/MangoSSH` are signed with the fork's own certificate:
+
+```text
+SHA-256 3b176e0b4549c52718c7cc6e01930a6762b45fa4aeb3f258c29f10721a6a3864
+```
+
+Compare it with `apksigner verify --print-certs`. Android does not install these
+builds over an upstream or F-Droid copy, and the in-app updater checks this
+repository's releases because it only accepts the installed certificate. GitHub
+cannot return a stored secret, so the key owner must keep an offline copy of the
+keystore and its password. Without them, installed copies can never be updated.
 
 Successful signing uploads `MangoSSH-release-test-<full commit SHA>` for 14 days.
 It contains both release APKs signed with the developer key:
